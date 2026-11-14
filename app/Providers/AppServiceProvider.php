@@ -2,6 +2,9 @@
 
 namespace App\Providers;
 
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -19,6 +22,56 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        $this->registerApiRateLimiter();
+    }
+
+    /**
+     * Register the named API rate limiter used by the API middleware group.
+     *
+     * No request limit is applied until an approved policy is configured.
+     */
+    private function registerApiRateLimiter(): void
+    {
+        RateLimiter::for('api', function (Request $request) {
+            $definition = config('api.rate_limit');
+
+            if (! is_array($definition)) {
+                return Limit::none();
+            }
+
+            $maxAttempts = filter_var(
+                $definition['max_attempts'] ?? null,
+                FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 1]],
+            );
+
+            if ($maxAttempts === false) {
+                return Limit::none();
+            }
+
+            $decaySeconds = filter_var(
+                $definition['decay_seconds'] ?? 60,
+                FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 1]],
+            );
+
+            if ($decaySeconds === false) {
+                $decaySeconds = 60;
+            }
+
+            // Laravel has no perSeconds() factory; the Limit constructor's
+            // decaySeconds argument is the supported arbitrary second window.
+            $limit = new Limit('', $maxAttempts, $decaySeconds);
+
+            if (($definition['by'] ?? 'ip') !== 'user') {
+                return $limit->by($request->ip());
+            }
+
+            // throttle:api runs before route auth middleware, so resolve the
+            // API guard explicitly to key authenticated token requests by user.
+            return $limit->by(
+                $request->user('sanctum')?->getAuthIdentifier() ?? $request->ip(),
+            );
+        });
     }
 }
