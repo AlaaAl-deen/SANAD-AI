@@ -32,5 +32,6 @@
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
+        <env name="AUDIT_IDENTITY_HMAC_KEY" value="testing-only-audit-identity-hmac-key-0123456789"/>
     </php>
 </phpunit>
