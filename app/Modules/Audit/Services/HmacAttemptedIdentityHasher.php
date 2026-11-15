@@ -15,6 +15,20 @@ class HmacAttemptedIdentityHasher implements AttemptedIdentityHasher
 {
     private const MINIMUM_KEY_LENGTH = 32;
 
+    /** Fail during application boot, before web traffic can reach Identity. */
+    public static function assertConfigured(): void
+    {
+        $key = config('audit.identity_hmac_key');
+
+        if (! is_string($key) || strlen($key) < self::MINIMUM_KEY_LENGTH) {
+            throw new RuntimeException('AUDIT_IDENTITY_HMAC_KEY must be configured with at least 32 characters.');
+        }
+
+        if (hash_equals((string) config('app.key'), $key)) {
+            throw new RuntimeException('AUDIT_IDENTITY_HMAC_KEY must be distinct from APP_KEY.');
+        }
+    }
+
     public function hash(string $submittedIdentity): string
     {
         return hash_hmac('sha256', $submittedIdentity, $this->key());
@@ -31,11 +45,8 @@ class HmacAttemptedIdentityHasher implements AttemptedIdentityHasher
 
     private function key(): string
     {
+        self::assertConfigured();
         $key = config('audit.identity_hmac_key');
-
-        if (! is_string($key) || strlen($key) < self::MINIMUM_KEY_LENGTH) {
-            throw new RuntimeException('The attempted-identity HMAC key is missing or too short.');
-        }
 
         return $key;
     }

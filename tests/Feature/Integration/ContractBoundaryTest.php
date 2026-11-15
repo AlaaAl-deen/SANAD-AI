@@ -52,7 +52,7 @@ class ContractBoundaryTest extends TestCase
 
     public function test_neither_module_depends_on_identity_or_user_management(): void
     {
-        foreach (['Modules/Notifications', 'Modules/Audit', 'Modules'] as $path) {
+        foreach (['Modules/Notifications', 'Modules/Audit'] as $path) {
             $this->assertModuleDoesNotContain($path, [
                 'App\Modules\Identity',
                 'App\Modules\UserManagement',
@@ -61,11 +61,20 @@ class ContractBoundaryTest extends TestCase
         }
     }
 
-    public function test_no_identity_or_user_management_module_exists(): void
+    public function test_identity_uses_public_contracts_and_future_modules_remain_absent(): void
     {
-        $this->assertDirectoryDoesNotExist(app_path('Modules/Identity'));
+        $this->assertDirectoryExists(app_path('Modules/Identity'));
         $this->assertDirectoryDoesNotExist(app_path('Modules/UserManagement'));
         $this->assertDirectoryDoesNotExist(app_path('Modules/AccessControl'));
+        $this->assertModuleDoesNotContain('Modules/Identity', [
+            'HmacAttemptedIdentityHasher',
+            'DatabaseAuditRecorder',
+            'FailOpenAuditRecorder',
+            'AuditLog',
+            'QueuedAuthenticationEmailDispatcher',
+            'App\\Modules\\UserManagement',
+            'App\\Modules\\AccessControl',
+        ]);
     }
 
     public function test_the_hmac_hasher_is_consumed_only_through_its_contract(): void

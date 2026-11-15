@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Models\User;
+use App\Modules\Identity\Models\PendingRegistration;
 use App\Support\Observability\CorrelationContext;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -24,6 +26,21 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->registerApiRateLimiter();
+        $this->registerIdentityRegistrationLimiter();
+    }
+
+    private function registerIdentityRegistrationLimiter(): void
+    {
+        RateLimiter::for('identity-registration', function (Request $request): Limit {
+            $submittedIdentity = $request->input('email');
+            $identity = is_string($submittedIdentity) ? $submittedIdentity : '';
+            $identity = User::query()->where('email', $identity)->value('email')
+                ?? PendingRegistration::query()->where('email', $identity)->value('email')
+                ?? $identity;
+            $key = hash_hmac('sha256', $identity."\0".(string) $request->ip(), (string) config('app.key'));
+
+            return Limit::perMinute(5)->by($key);
+        });
     }
 
     /**

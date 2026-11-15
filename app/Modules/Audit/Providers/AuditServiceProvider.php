@@ -32,6 +32,8 @@ class AuditServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        HmacAttemptedIdentityHasher::assertConfigured();
+
         if ($this->app->runningInConsole()) {
             $this->commands([
                 PlaceAuditRetentionHold::class,

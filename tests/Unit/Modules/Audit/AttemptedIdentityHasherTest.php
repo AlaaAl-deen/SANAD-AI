@@ -3,6 +3,7 @@
 namespace Tests\Unit\Modules\Audit;
 
 use App\Modules\Audit\Contracts\AttemptedIdentityHasher;
+use App\Modules\Audit\Providers\AuditServiceProvider;
 use App\Modules\Audit\Services\HmacAttemptedIdentityHasher;
 use RuntimeException;
 use Tests\TestCase;
@@ -69,6 +70,36 @@ class AttemptedIdentityHasherTest extends TestCase
         } catch (RuntimeException $exception) {
             $this->assertStringNotContainsString($shortKey, $exception->getMessage());
         }
+    }
+
+    public function test_readiness_rejects_a_key_that_reuses_the_application_key(): void
+    {
+        $sameKey = str_repeat('s', 32);
+        config(['app.key' => $sameKey, 'audit.identity_hmac_key' => $sameKey]);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('must be distinct from APP_KEY');
+
+        HmacAttemptedIdentityHasher::assertConfigured();
+    }
+
+    public function test_readiness_accepts_a_separate_key_of_at_least_32_characters(): void
+    {
+        config(['audit.identity_hmac_key' => str_repeat('r', 32)]);
+
+        HmacAttemptedIdentityHasher::assertConfigured();
+
+        $this->assertTrue(true);
+    }
+
+    public function test_audit_provider_rejects_missing_key_during_boot(): void
+    {
+        config(['audit.identity_hmac_key' => null]);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('AUDIT_IDENTITY_HMAC_KEY must be configured');
+
+        (new AuditServiceProvider($this->app))->boot();
     }
 
     public function test_a_test_double_implementing_only_the_contract_is_accepted(): void

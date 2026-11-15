@@ -2,15 +2,18 @@
 
 namespace Tests\Feature\Notifications;
 
+use App\Modules\Identity\Models\PendingRegistration;
 use App\Modules\Notifications\Contracts\AuthenticationEmailDispatcher;
 use App\Modules\Notifications\Data\AuthenticationEmailMessage;
 use App\Modules\Notifications\Data\AuthenticationEmailType;
 use App\Modules\Notifications\Jobs\SendAuthenticationEmail;
+use App\Support\Observability\CorrelationContext;
 use DateTimeImmutable;
 use DateTimeZone;
 use Illuminate\Contracts\Queue\Factory as QueueFactory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Mockery;
@@ -53,9 +56,34 @@ class AuthenticationEmailDispatcherTest extends TestCase
         });
     }
 
+    public function test_repeated_technical_delivery_attempts_do_not_increment_user_resend_count(): void
+    {
+        Mail::fake();
+        $pending = PendingRegistration::query()->create([
+            'email' => 'person@example.test',
+            'registration_expires_at' => now()->addHours(24),
+            'resend_count' => 0,
+            'last_sent_at' => now(),
+        ]);
+        $message = new AuthenticationEmailMessage(
+            AuthenticationEmailType::Verification,
+            'person@example.test',
+            'https://app.example.test/verify-email/test-token',
+            new DateTimeImmutable('+1 hour', new DateTimeZone('UTC')),
+            (string) Str::uuid7(),
+        );
+        $job = new SendAuthenticationEmail($message);
+
+        $job->handle(app(CorrelationContext::class));
+        $job->handle(app(CorrelationContext::class));
+
+        $this->assertSame(0, $pending->fresh()->resend_count);
+    }
+
     public function test_the_queued_job_keeps_the_original_url_and_expiry(): void
     {
         Queue::fake();
+        $this->travelTo(new DateTimeImmutable('2026-11-15 11:00:00', new DateTimeZone('UTC')));
 
         $message = $this->message([
             'expiresAt' => new DateTimeImmutable('2026-11-15 12:00:00', new DateTimeZone('UTC')),

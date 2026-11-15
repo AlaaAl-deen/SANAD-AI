@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\AssignCorrelationId;
 use App\Http\Middleware\ForceJsonResponse;
+use App\Modules\Identity\Http\Middleware\EnsureActiveAccount;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -19,6 +20,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->append(AssignCorrelationId::class);
 
         $middleware->throttleApi('api');
+        $middleware->alias([
+            'account.active' => EnsureActiveAccount::class,
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

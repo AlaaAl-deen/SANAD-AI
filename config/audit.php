@@ -9,8 +9,8 @@ return [
     |
     | Dedicated HMAC-SHA-256 key used to pseudonymise attempted login
     | identities. It must be distinct from APP_KEY, database credentials, and
-    | every other secret. Missing or short keys fail closed at use time; the
-    | application still boots because no live failed-login caller exists yet.
+    | every other secret. Missing, short, or reused keys fail application
+    | startup before web traffic can reach an Identity request.
     |
     | Never commit a real value. Source it from the environment only.
     |
