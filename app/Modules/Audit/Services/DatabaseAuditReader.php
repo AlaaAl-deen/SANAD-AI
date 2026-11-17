@@ -3,7 +3,9 @@
 namespace App\Modules\Audit\Services;
 
 use App\Modules\Audit\Contracts\AuditReader;
+use App\Modules\Audit\Data\AuditHistoryQuery;
 use App\Modules\Audit\Models\AuditLog;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 
 /**
@@ -43,6 +45,42 @@ class DatabaseAuditReader implements AuditReader
             ->orderByDesc('id')
             ->limit($this->limit($limit))
             ->get();
+    }
+
+    public function administrativeHistory(AuditHistoryQuery $query): LengthAwarePaginator
+    {
+        $builder = AuditLog::query()
+            ->select([
+                'id',
+                'event_type',
+                'category',
+                'actor_type',
+                'actor_id',
+                'subject_type',
+                'subject_id',
+                'metadata',
+                'occurred_at',
+            ])
+            ->orderByDesc('occurred_at')
+            ->orderByDesc('id');
+
+        if ($query->from !== null) {
+            $builder->where('occurred_at', '>=', $query->from->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s'));
+        }
+
+        if ($query->to !== null) {
+            $builder->where('occurred_at', '<=', $query->to->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s'));
+        }
+
+        if ($query->eventType !== null) {
+            $builder->where('event_type', $query->eventType);
+        }
+
+        if ($query->resourceType !== null && $query->resourceId !== null) {
+            $builder->where('subject_type', $query->resourceType)->where('subject_id', $query->resourceId);
+        }
+
+        return $builder->paginate(min($query->perPage, 100), ['*'], 'page', $query->page);
     }
 
     private function limit(int $limit): int

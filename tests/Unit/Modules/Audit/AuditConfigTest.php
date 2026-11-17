@@ -28,6 +28,8 @@ class AuditConfigTest extends TestCase
             'queue',
             'hold_id',
             'retention_days',
+            'profile_id',
+            'outcome',
         ], config('audit.metadata.allowed_keys'));
     }
 

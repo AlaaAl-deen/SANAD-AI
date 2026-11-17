@@ -3,6 +3,7 @@
 namespace App\Modules\Identity\Services;
 
 use App\Models\User;
+use App\Modules\Identity\Events\UserRegistrationCompleted;
 use App\Modules\Identity\Models\PendingRegistration;
 use App\Modules\Notifications\Contracts\AuthenticationEmailDispatcher;
 use App\Modules\Notifications\Data\AuthenticationEmailMessage;
@@ -172,6 +173,11 @@ class RegistrationService
             ]);
 
             $pending->delete();
+
+            event(new UserRegistrationCompleted(
+                user_id: (int) $user->getKey(),
+                occurred_at: now('UTC')->toDateTimeImmutable(),
+            ));
 
             return $user;
         });

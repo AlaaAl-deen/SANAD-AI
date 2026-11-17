@@ -49,6 +49,8 @@
 | 14 November 2026 | 1.2 | Incorporated Project Owner approved architecture decisions C-01 through C-10: email-normalization policy, resend-policy clarification, logout-from-all-devices, authentication security event ownership, `users.status` ownership, Shared UI location, Notifications integration, AccessControl boundaries, and Laravel Scheduler/Queue requirements. Updated Sections 5.4, 6.1.1, 6.11, 7.2, 7.4, 7.6, 8.1, 10.1, 14, 16.2, 18 and 19. |
 | 14 November 2026 | 1.2 | Incorporated Project Owner approved refinements: separation of Notifications technical delivery retries from Identity user-initiated resends, Remember Me exclusion from MVP, password-reset eligibility limited to `active` accounts, and the account suspension/reactivation integration contract. Documented password-boundary test expectations, Sprint 3 scope distinctions, and repository gaps as verification prerequisites. Updated Sections 2.7, 6.1.1, 14.1, 15, 16.2, 16.5, 17.4 and 19. |
 | 14 November 2026 | 1.2 | Recorded the completed SP-00 API and Sanctum foundation, verified database migration and table state, corrected API rate-limiter behavior, approved the API response envelope (global application still pending), and updated repository verification prerequisites. Added Section 22 (SP-00 Implementation Status); renumbered Final Project Definition to Section 23. Updated Sections 1.1, 9.3, 16.5 and 22. |
+| 14 November 2026 | 1.2 | Recorded Project Owner approved SP-01 engineering decisions N-01 through N-14 covering Audit persistence failure policy, failed-login identity HMAC, account security event retention and retention holds, notification delivery tracking and in-app deferral, technical email delivery retries, local and production mail configuration, Audit data at rest and access, correlation identifiers, and Shared UI scope. Added Section 23 (SP-01 Approved Engineering Decisions); renumbered Final Project Definition to Section 24. Recorded legacy in-app notification text conflicts for Project Owner resolution. Updated Sections 1.1, 10.1, 16.5 and 23. |
+| 14 November 2026 | 1.2 | Reconciled the documentation with approved decision N-05: marked FR-082 and FR-085 as `Deferred — Future Release`, marked the Section 17.2 in-app notifications item as deferred, documented the Section 10.1 `notifications` entity as future-release only and not required in the MVP, marked the Section 7.6 `Notification access` layout element as deferred, and added the email-only MVP notification scope note to Identity SRS Section 10.1. Authentication email delivery, OPEN-01, N-08, and module ownership boundaries are unchanged. Updated Sections 1.1, 6.11, 7.6, 10.1, 17.2, 23 and Identity SRS Section 10.1. |
 
 The document version remains 1.2 as the approved baseline reference. Any numeric version increment requires Project Owner approval.
 
@@ -878,7 +880,11 @@ Only authorized users shall access patient summaries.
 
 Identity determines when an authentication-related notification is required, defines the notification purpose and type, prepares the required payload, and triggers the appropriate notification workflow. The Notifications module owns email delivery infrastructure, the delivery process, delivery-failure handling, and retry mechanisms. Identity shall not communicate directly with SMTP providers or implement a separate parallel email delivery system. SMTP is the approved MVP email transport for verification and password reset; the SMTP provider remains undecided.
 
+In-app notifications are deferred to a future release (N-05). The MVP notification scope is email-only. Authentication-related emails, including verification and password-reset emails, remain in the MVP and are not affected by this deferral.
+
 ### FR-082: In-App Notifications
+
+**Status:** Deferred — Future Release (N-05). Not an MVP implementation requirement; the original functional intent is preserved for future reconsideration.
 
 The system shall provide relevant in-app notifications.
 
@@ -891,6 +897,8 @@ The system shall support configured medication reminders.
 The system shall notify authorized users of relevant informational alerts.
 
 ### FR-085: Notification Status
+
+**Status:** Deferred — Future Release (N-05). Read/unread notification state management and in-app notification persistence are not included in the MVP; authentication email delivery is unaffected.
 
 Notifications shall support read and unread states.
 
@@ -1074,7 +1082,7 @@ The authenticated application shall use a shared layout containing:
 - Sidebar navigation.
 - Top navigation bar.
 - Main content area.
-- Notification access.
+- Notification access — deferred with in-app notifications (N-05); not part of the MVP application shell.
 - User profile menu.
 - Responsive navigation.
 - Consistent page headers.
@@ -1353,8 +1361,9 @@ The `users` table includes the `status` account-eligibility column. Identity own
 
 ### Notifications and Audit
 
-- notifications
+- `notifications` — future-release entity for persistent in-app notifications and read/unread state. Not required in the MVP; no in-app notifications table or read/unread persistence is implemented in SP-01 (N-05). This entity is not used for authentication-related email delivery.
 - audit_logs (general audit storage owned by Audit; authentication security events are stored through the Audit infrastructure and remain logically distinguishable from other audit records)
+- audit_retention_holds (retention exceptions for Audit records; creating or releasing a hold does not alter original `audit_logs` records — N-06)
 
 ## 10.2 Measurement Structure
 
@@ -1780,7 +1789,7 @@ The hackathon demonstration shall use synthetic data, configured service credent
 
 Approved architecture is not the same as implemented or verified functionality. As of 14 November 2026, the SP-00 API and Sanctum foundation is implemented and verified (Section 22), but the approved Identity module is not yet implemented. The following remain verification prerequisites and must not be treated as working features:
 
-- `MAIL_MAILER=log` is configured in the local `.env`. SMTP remains the approved MVP transport for verification and password-reset email. The availability of the log mailer does not mean SMTP delivery works, and email delivery must be configured and tested before end-to-end verification.
+- `MAIL_MAILER=log` is configured in the local `.env`. Mailpit is the approved local email-testing tool (N-09), and environment-driven, provider-agnostic SMTP remains the approved MVP transport for verification and password-reset email. The availability of the log mailer does not mean Mailpit or SMTP delivery works, and email delivery must be configured and tested before end-to-end verification.
 - `.env.example` targets SQLite, while MySQL is the documented target database.
 - `phpunit.xml` configures in-memory SQLite for tests. MySQL and SQLite may differ in email uniqueness and collation behavior, which matters because no custom email-normalization layer is approved (C-02).
 - The existing `users.name` migration defines the column as NOT NULL, while D-02 requires it to be nullable. The migration strategy remains unresolved.
@@ -1820,7 +1829,7 @@ No repository change is authorized by this document.
 
 - Invitation management.
 - Richer consent scopes.
-- In-app notifications.
+- In-app notifications — deferred from the MVP to a future release (N-05); retained for future-release planning, not an MVP implementation requirement.
 - Printable patient reports.
 - More advanced analytics.
 - Additional measurement types.
@@ -2109,7 +2118,99 @@ The following are not complete and must not be reported as implemented:
 
 ---
 
-# 23. Final Project Definition
+# 23. SP-01 Approved Engineering Decisions (14 November 2026)
+
+**Sprint scope:** SP-01 covers Shared UI, Notifications, and Audit for the MVP.  
+**Approval date:** 2026-11-14 (14 November 2026).  
+**Authority:** The decisions below were approved by the Project Owner and are requirements for SP-01. Their documentation does not authorize implementation, a sprint task, or any schema, configuration, or code change. The master document version remains 1.2 (C-01).
+
+## 23.1 Authority and Ownership Boundaries
+
+- Decisions N-01 through N-14 are approved decisions, not proposals, recommendations, or implementation choices.
+- Existing ownership boundaries remain unchanged. Identity owns authentication event semantics, occurrence, emission, and context (D-11, C-05). Notifications owns email delivery infrastructure, delivery processing, failure handling, and technical delivery retries (D-12, C-08). Audit owns general audit storage, retrieval, and querying (C-05). Shared UI owns shared layouts and reusable components at `app/Shared/UI` (C-07, D-13). UserManagement remains the sole write authority for `users.status` (C-06, D-20).
+- Approved decisions D-01 through D-20, OPEN-01 through OPEN-13, and C-01 through C-10 remain in force and are not modified by these decisions.
+- Recording these decisions does not start SP-01 implementation or change the status of any prior sprint.
+
+## 23.2 Approved Decisions N-01–N-14
+
+| ID | Status | Approved decision | Owner / affected area |
+|---|---|---|---|
+| N-01 | Approved | **Audit persistence failure policy: fail-open.** If an Audit persistence operation fails, the primary business operation must not be blocked solely because of that failure. A successful login must not be rejected merely because an Audit record could not be persisted. The failure must be recorded through an appropriate operational logging mechanism without creating recursive Audit failures or exposing sensitive information. Fail-open applies only to Audit persistence; it does not weaken authentication, authorization, session or token revocation, or the mandatory per-request account-status check. | Audit; all audit-emitting modules |
+| N-02 | Approved | **Failed-login identity representation: HMAC.** The attempted email identity in failed-login Audit events is represented using an HMAC. The raw attempted email address must never be stored in Audit records. A dedicated HMAC secret key is held in environment configuration and must never be exposed in logs, events, or application responses. Key separation and rotation considerations must be documented. | Identity event semantics; Audit storage |
+| N-03 | Approved | **Account security event retention: 60 days.** Relevant authentication and account security events are retained for 60 days, consistent with the existing Identity security-event retention policy. Active-investigation exceptions are supported through the approved retention-hold mechanism in N-06. The policy does not change the retention of medical or other general operational audit records. | Identity; Audit |
+| N-04 | Approved | **No dedicated `notification_deliveries` table in the MVP.** Notification delivery tracking uses Laravel Mail, Queue, and appropriate operational logging. No additional persistence infrastructure is introduced without a future approved requirement. | Notifications |
+| N-05 | Approved | **In-app notifications deferred.** In-app notifications are deferred to a future release. The MVP focuses on email notifications; authentication-related emails, including verification and password-reset emails, remain in scope. The conflicting legacy requirement text in this document has been reconciled with N-05 (Section 23.4). | Notifications; MVP scope |
+| N-06 | Approved | **Audit investigation retention holds.** Retention exceptions are managed through a separate `audit_retention_holds` table. Original `audit_logs` records remain append-only and must not be modified when a hold is created or released. The table stores the hold reason and relevant timestamps, and a hold may be released without altering the original Audit event. The implementation remains minimal for the MVP. | Audit |
+| N-07 | Approved | **No future module event classes in SP-01.** Future Identity or UserManagement event classes must not be created as part of SP-01 documentation or implementation preparation. Audit defines its own event-recording contract. Identity and UserManagement will define and emit their respective domain events when those modules are implemented. Module ownership boundaries are preserved. | Audit; Identity; UserManagement |
+| N-08 | Approved | **Technical email delivery retries: four total attempts.** One initial delivery attempt plus three retry attempts, with approved retry delays of 30 seconds, 120 seconds, and 300 seconds for the first, second, and third retry respectively. Technical retries reuse the original message and verification token, never generate a new verification token, never extend verification-link expiration, never reset or bypass user resend limits, and must prevent an expired verification link from being delivered as a usable link. This decision concerns technical delivery retries only and does not change the user-initiated verification resend policy (OPEN-01). | Notifications; Identity policy unchanged |
+| N-09 | Approved | **Local and production mail configuration.** Mailpit is used for local email testing. Production email uses environment-driven, provider-agnostic SMTP configuration. No specific production email provider is hardcoded; production SMTP provider selection remains configurable. | Notifications; environment configuration |
+| N-10 | Approved | **Audit data at rest.** Audit metadata is stored in plaintext in the database, subject to strict database access controls. Passwords, tokens, secrets, and other authentication credentials must never be stored. Metadata is subject to allowlisting. Database access is appropriately restricted. Field-level encryption is not an MVP requirement. | Audit |
+| N-11 | Approved | **Audit access interface.** No Audit administration or user-facing Audit interface is provided in the MVP. Audit is accessed through internal application services and authorized internal mechanisms only. No Audit dashboard or user-facing Audit interface is built. | Audit |
+| N-12 | Approved | **Correlation ID.** Correlation IDs are generated internally by the application. Client-provided correlation IDs are not blindly trusted. The application generates its own correlation identifier and uses it consistently across relevant internal operations. | All modules; integration operations |
+| N-13 | Approved | **Final email delivery failure recording.** Final email delivery failures are recorded through operational logging. No separate Audit event is created for every failed email delivery in the MVP. Operational delivery failures are not duplicated in the general Audit history without a concrete requirement. | Notifications; Audit |
+| N-14 | Approved | **Shared UI scope.** Only the minimum reusable UI components and layouts required by the MVP are implemented. Shared UI is located at `app/Shared/UI`. Reusable Guest and App layouts are included where needed, together with minimal reusable Blade components. Alpine.js is introduced only when an actual interface requirement needs it. No speculative component library, unnecessary frontend dependency, premature design system, or extensive styleguide is created. | Shared UI |
+
+## 23.3 Decision-Specific Requirements
+
+### 23.3.1 HMAC Key Management (N-02)
+
+- The HMAC secret is a dedicated secret supplied through environment configuration. It must not be committed to the repository or included in documentation examples, logs, events, or application responses.
+- Key separation: the HMAC secret must be distinct from `APP_KEY`, database credentials, SMTP and mail credentials, and any other signing or encryption secret.
+- The HMAC input must not introduce a custom email-normalization layer; C-02 remains in force.
+- Rotation considerations: HMAC values are key-dependent, so changing the secret changes the representation of the same attempted email and affects the ability to match previously stored failed-login identities. Raw attempted email addresses must not be retained to support rotation. Any rotation procedure, including a bounded dual-key window, is implementation-delegated and requires separate approval before adoption.
+- The HMAC algorithm, encoding, and stored representation are implementation-delegated, provided the raw attempted email is never stored and the secret is never exposed.
+
+### 23.3.2 Retention and Retention Holds (N-03, N-06)
+
+- Authentication and account security events are retained for 60 days and deleted automatically by the approved scheduled task (C-10, OPEN-08).
+- `audit_retention_holds` stores the hold reason and relevant timestamps. Creating or releasing a hold must not update, delete, or rewrite the original `audit_logs` record. Releasing a hold must not alter the original Audit event.
+- The exact columns, indexes, hold lifecycle representation, and authorization mechanism are implementation-delegated. Access to hold management remains internal and authorized under N-11.
+- The retention-hold mechanism does not change the retention policy for medical records or other modules' audit logs.
+
+### 23.3.3 Technical Email Delivery Retries (N-08)
+
+| Delivery attempt | Approved retry delay |
+|---|---|
+| Initial attempt | On dispatch |
+| First retry | 30 seconds |
+| Second retry | 120 seconds |
+| Third retry | 300 seconds |
+| After the fourth total attempt | No further automatic technical retry; the final failure is recorded through operational logging (N-13) |
+
+- A technical retry reuses the same message and verification token and never generates a new token.
+- A technical retry must not extend verification-link expiration or deliver an expired verification link as usable.
+- A technical retry must not count toward, reset, or bypass the approved user-initiated resend limits and cooldowns.
+- The exact scheduling basis, queue mechanics, and backoff implementation remain implementation-delegated, provided the approved attempt count and delays are preserved.
+
+### 23.3.4 Shared UI Implementation Boundary (N-14)
+
+- Shared layouts and reusable components belong at `app/Shared/UI` and remain a shared application area, not a business module (C-07).
+- Only layouts and components with an actual MVP interface consumer are implemented. The illustrative component list in Section 7.4 is retained as the documented shared structure but is not by itself a requirement to build every listed component in SP-01. Section 23.4 records this scope relationship.
+- Alpine.js and any charting or frontend dependency are introduced only for a concrete interface requirement.
+
+## 23.4 Recorded Conflicts, Resolutions, and Documentation Limitations
+
+The following items were identified during documentation review. Resolved items record the reconciliation; unresolved items remain documented without being silently rewritten.
+
+1. **In-app notifications (N-05) — reconciled on 2026-11-14.** The master-context text that described in-app notifications as MVP functionality has been reconciled with N-05:
+   - FR-082 and FR-085 in Section 6.11 retain their identifiers and original functional intent and now carry a `Deferred — Future Release` status.
+   - The `In-app notifications` item under Should Have in Section 17.2 is explicitly marked deferred.
+   - The `notifications` entity in Section 10.1 is documented as a future-release entity that is not required in the MVP.
+   - The `Notification access` element in the Section 7.6 shared layout is marked deferred with in-app notifications and is not part of the MVP application shell.
+
+   The Identity SRS contained no in-app notification requirement and required no requirement change; its Section 10.1 now records the email-only MVP notification scope for cross-document consistency. Authentication-related email delivery remains unaffected. No in-app notification implementation is authorized.
+2. **Shared UI component scope (N-14).** Section 7.4 lists an illustrative shared component set. N-14 limits SP-01 implementation to components and layouts required by an actual MVP interface. The Section 7.4 list is retained as documented structure and is not removed by N-14; whether any listed component must be built in SP-01 is an implementation scope question, not an approved decision.
+3. **Audit access wording (N-11).** Section 4.1 describes administrators as able to review authorized system records. N-11 permits Audit access only through internal application services and authorized internal mechanisms, with no Audit administration UI. These can coexist; N-11 confirms that any such review is not delivered as an MVP Audit interface.
+4. **Local mail state (N-09).** The local `.env` is configured with `MAIL_MAILER=log`, while Mailpit is the approved local testing tool. This is an environment-verification gap, not a documentation conflict, and this update does not change configuration.
+5. **No other conflicts.** N-04 introduces no conflict because no `notification_deliveries` entity is documented. N-01, N-02, N-03, N-06, N-07, N-08, N-10, N-12, and N-13 do not change Identity, UserManagement, AccessControl, Notifications, Audit, or Shared UI ownership boundaries.
+
+## 23.5 Implementation-Delegated Details
+
+The following are not approved values and remain delegated to separately authorized implementation planning: the HMAC algorithm, encoding, stored representation, and rotation procedure; the `audit_retention_holds` columns, indexes, lifecycle representation, and authorization mechanism; queue, scheduling, and backoff mechanics for technical retries; the exact Shared UI component inventory and any Alpine.js introduction; the correlation-ID format and propagation points; the operational log format and retention for N-01 and N-13 failures; and Mailpit and SMTP environment settings. None of these may contradict the approved decisions in Section 23.2.
+
+---
+
+# 24. Final Project Definition
 
 SANAD AI is a modular home healthcare management platform that combines centralized patient records, caregiver coordination, medication management, descriptive health analytics, documented rule-based alerts, and an AI Health Summary Agent.
 

@@ -6,7 +6,10 @@ use App\Models\User;
 use App\Modules\Audit\Models\AuditLog;
 use App\Modules\Identity\Models\PendingRegistration;
 use App\Modules\Identity\Services\LoginPasswordVerifier;
+use App\Modules\UserManagement\Contracts\InitialRoleSelectionContract;
+use App\Modules\UserManagement\Models\PersonalProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Mockery;
 use Tests\TestCase;
@@ -19,6 +22,7 @@ class AuthenticationTest extends TestCase
     {
         $this->withoutVite();
         $user = User::factory()->create(['email' => 'active@example.test', 'password' => Hash::make('correct password')]);
+        $this->completeProfileFor($user);
 
         $this->post(route('identity.login.store'), ['email' => $user->email, 'password' => 'correct password'])
             ->assertRedirect(route('identity.home'));
@@ -170,5 +174,24 @@ class AuthenticationTest extends TestCase
         $response->assertSessionHasErrors('email');
         $this->assertSame('The sign in details are invalid or temporarily unavailable.', session('errors')->first('email'));
         $this->assertGuest();
+    }
+
+    private function completeProfileFor(User $user): void
+    {
+        $profile = PersonalProfile::query()->create([
+            'user_id' => $user->getKey(),
+            'full_name' => 'Test User',
+            'date_of_birth' => '1990-01-01',
+            'gender' => 'female',
+        ]);
+        $contract = app(InitialRoleSelectionContract::class);
+        $contract->replaceForProfile((int) $profile->getKey(), ['patient']);
+
+        DB::transaction(function () use ($profile, $contract): void {
+            $lockedProfile = PersonalProfile::query()->whereKey($profile->getKey())->lockForUpdate()->firstOrFail();
+            $this->assertTrue($contract->hasValidInitialSelectionForCompletion((int) $lockedProfile->getKey()));
+            $lockedProfile->profile_completion_status = 'complete';
+            $lockedProfile->save();
+        });
     }
 }

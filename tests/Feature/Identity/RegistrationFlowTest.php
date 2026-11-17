@@ -3,10 +3,16 @@
 namespace Tests\Feature\Identity;
 
 use App\Models\User;
+use App\Modules\Identity\Events\UserRegistrationCompleted;
 use App\Modules\Identity\Models\PendingRegistration;
+use App\Modules\Identity\Services\RegistrationService;
 use App\Modules\Notifications\Contracts\AuthenticationEmailDispatcher;
 use App\Modules\Notifications\Data\AuthenticationEmailMessage;
+use App\Modules\UserManagement\Infrastructure\Logging\RegistrationProfileFailureLogger;
+use App\Modules\UserManagement\Listeners\CreatePersonalProfileFromRegistration;
+use App\Modules\UserManagement\Models\PersonalProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Event;
 use Mockery;
 use Tests\TestCase;
 
@@ -62,6 +68,9 @@ class RegistrationFlowTest extends TestCase
         $this->assertSame('active', $user->status);
         $this->assertNotNull($user->email_verified_at);
         $this->assertDatabaseMissing('pending_registrations', ['email' => 'person@example.test']);
+        $profile = PersonalProfile::query()->where('user_id', $user->id)->firstOrFail();
+        $this->assertSame('incomplete', $profile->profile_completion_status);
+        $this->assertNull($profile->full_name);
     }
 
     public function test_opening_a_verification_link_does_not_consume_it(): void
@@ -135,5 +144,103 @@ class RegistrationFlowTest extends TestCase
             ->assertSessionHas('status', 'If the address can be registered, instructions will be sent shortly.');
 
         $this->assertDatabaseMissing('pending_registrations', ['email' => $existing->email]);
+    }
+
+    public function test_profile_listener_failure_does_not_fail_committed_registration(): void
+    {
+        $pending = PendingRegistration::query()->create([
+            'email' => 'listener-failure@example.test',
+            'verified_at' => now('UTC'),
+            'registration_expires_at' => now('UTC')->addDay(),
+            'resend_count' => 0,
+        ]);
+
+        $listener = Mockery::mock(CreatePersonalProfileFromRegistration::class);
+        $listener->shouldReceive('handle')->once()->andThrow(new \RuntimeException('private failure detail'));
+        $this->app->instance(CreatePersonalProfileFromRegistration::class, $listener);
+
+        $this->withSession(['identity.pending_registration_id' => $pending->id])
+            ->post(route('identity.registration.password.store'), [
+                'password' => 'correct horse battery staple',
+                'password_confirmation' => 'correct horse battery staple',
+            ])
+            ->assertRedirect(route('identity.home'));
+
+        $user = User::query()->where('email', 'listener-failure@example.test')->firstOrFail();
+        $this->assertAuthenticatedAs($user);
+        $this->assertDatabaseMissing('personal_profiles', ['user_id' => $user->id]);
+        $this->assertDatabaseMissing('pending_registrations', ['email' => 'listener-failure@example.test']);
+    }
+
+    public function test_profile_listener_resolution_failure_does_not_fail_committed_registration(): void
+    {
+        $pending = PendingRegistration::query()->create([
+            'email' => 'listener-resolution-failure@example.test',
+            'verified_at' => now('UTC'),
+            'registration_expires_at' => now('UTC')->addDay(),
+            'resend_count' => 0,
+        ]);
+
+        $this->app->bind(CreatePersonalProfileFromRegistration::class, static function (): never {
+            throw new \RuntimeException('private resolution detail');
+        });
+
+        $this->withSession(['identity.pending_registration_id' => $pending->id])
+            ->post(route('identity.registration.password.store'), [
+                'password' => 'correct horse battery staple',
+                'password_confirmation' => 'correct horse battery staple',
+            ])
+            ->assertRedirect(route('identity.home'));
+
+        $user = User::query()->where('email', 'listener-resolution-failure@example.test')->firstOrFail();
+        $this->assertAuthenticatedAs($user);
+        $this->assertDatabaseMissing('personal_profiles', ['user_id' => $user->id]);
+    }
+
+    public function test_profile_logger_failure_does_not_fail_committed_registration(): void
+    {
+        $pending = PendingRegistration::query()->create([
+            'email' => 'listener-logger-failure@example.test',
+            'verified_at' => now('UTC'),
+            'registration_expires_at' => now('UTC')->addDay(),
+            'resend_count' => 0,
+        ]);
+
+        $listener = Mockery::mock(CreatePersonalProfileFromRegistration::class);
+        $listener->shouldReceive('handle')->once()->andThrow(new \RuntimeException('private profile detail'));
+        $this->app->instance(CreatePersonalProfileFromRegistration::class, $listener);
+        $logger = Mockery::mock(RegistrationProfileFailureLogger::class);
+        $logger->shouldReceive('error')->once()->andThrow(new \RuntimeException('private logger detail'));
+        $this->app->instance(RegistrationProfileFailureLogger::class, $logger);
+
+        $this->withSession(['identity.pending_registration_id' => $pending->id])
+            ->post(route('identity.registration.password.store'), [
+                'password' => 'correct horse battery staple',
+                'password_confirmation' => 'correct horse battery staple',
+            ])
+            ->assertRedirect(route('identity.home'));
+
+        $user = User::query()->where('email', 'listener-logger-failure@example.test')->firstOrFail();
+        $this->assertAuthenticatedAs($user);
+        $this->assertDatabaseMissing('personal_profiles', ['user_id' => $user->id]);
+    }
+
+    public function test_invalid_or_existing_account_paths_do_not_publish_registration_completion(): void
+    {
+        Event::fake([UserRegistrationCompleted::class]);
+        $registrations = app(RegistrationService::class);
+
+        $this->assertNull($registrations->createUserFromPending(999999, 'unused password'));
+
+        $existing = User::factory()->create(['email' => 'already-existing@example.test']);
+        $pending = PendingRegistration::query()->create([
+            'email' => $existing->email,
+            'verified_at' => now('UTC'),
+            'registration_expires_at' => now('UTC')->addDay(),
+            'resend_count' => 0,
+        ]);
+
+        $this->assertNull($registrations->createUserFromPending((int) $pending->id, 'unused password'));
+        Event::assertNotDispatched(UserRegistrationCompleted::class);
     }
 }

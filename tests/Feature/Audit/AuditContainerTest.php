@@ -51,11 +51,12 @@ class AuditContainerTest extends TestCase
         $this->assertArrayHasKey('audit:purge', $commands);
     }
 
-    public function test_no_audit_route_is_registered(): void
+    public function test_only_the_administrative_audit_history_route_is_registered(): void
     {
         $auditRoutes = collect(Route::getRoutes()->getRoutes())
             ->filter(fn ($route): bool => str_contains($route->uri(), 'audit'));
 
-        $this->assertCount(0, $auditRoutes);
+        $this->assertCount(1, $auditRoutes);
+        $this->assertSame('admin/audit-history', $auditRoutes->first()->uri());
     }
 }

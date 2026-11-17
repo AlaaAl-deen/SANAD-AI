@@ -3,6 +3,7 @@
 namespace Tests\Feature\Audit;
 
 use App\Modules\Audit\Contracts\AuditReader;
+use App\Modules\Audit\Data\AuditHistoryQuery;
 use App\Modules\Audit\Models\AuditLog;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Collection;
@@ -144,6 +145,45 @@ class AuditReaderTest extends TestCase
         $this->assertCount(500, $this->reader()->byCorrelationId($this->correlationId(), 5000));
     }
 
+    public function test_administrative_history_is_filtered_paginated_and_excludes_sensitive_columns(): void
+    {
+        $matched = $this->insertAuditLog([
+            'event_type' => 'usermanagement.admin.profile_phone_number.deleted',
+            'subject_type' => 'profile_phone_number',
+            'subject_id' => '77',
+            'occurred_at' => '2026-11-14 12:00:00',
+            'metadata' => json_encode(['profile_id' => 42, 'outcome' => 'success']),
+        ]);
+        $this->insertAuditLog([
+            'event_type' => 'usermanagement.admin.profile_phone_number.deleted',
+            'subject_type' => 'profile_phone_number',
+            'subject_id' => '78',
+            'occurred_at' => '2026-11-14 12:00:00',
+        ]);
+        $this->insertAuditLog([
+            'event_type' => 'system.audit.recorded',
+            'subject_type' => 'profile_phone_number',
+            'subject_id' => '77',
+            'occurred_at' => '2026-11-14 12:00:00',
+        ]);
+
+        $page = $this->reader()->administrativeHistory(new AuditHistoryQuery(
+            from: new \DateTimeImmutable('2026-11-14 11:00:00 UTC'),
+            to: new \DateTimeImmutable('2026-11-14 13:00:00 UTC'),
+            eventType: 'usermanagement.admin.profile_phone_number.deleted',
+            resourceType: 'profile_phone_number',
+            resourceId: '77',
+            page: 1,
+            perPage: 1,
+        ));
+
+        $this->assertSame(1, $page->total());
+        $this->assertSame([$matched], $page->getCollection()->pluck('id')->all());
+        $this->assertArrayHasKey('metadata', $page->items()[0]->getAttributes());
+        $this->assertArrayNotHasKey('ip_address', $page->items()[0]->getAttributes());
+        $this->assertArrayNotHasKey('user_agent', $page->items()[0]->getAttributes());
+    }
+
     public function test_a_zero_or_negative_limit_is_clamped_to_one(): void
     {
         $this->insertMany(3);
@@ -199,7 +239,7 @@ class AuditReaderTest extends TestCase
         sort($methods);
 
         $this->assertSame(
-            ['byCorrelationId', 'forActor', 'forSubject'],
+            ['administrativeHistory', 'byCorrelationId', 'forActor', 'forSubject'],
             $methods,
         );
     }
@@ -209,7 +249,8 @@ class AuditReaderTest extends TestCase
         $routes = collect(app('router')->getRoutes()->getRoutes())
             ->filter(fn ($route): bool => str_contains($route->uri(), 'audit'));
 
-        $this->assertCount(0, $routes);
+        $this->assertCount(1, $routes);
+        $this->assertSame('admin/audit-history', $routes->first()->uri());
     }
 
     private function reader(): AuditReader

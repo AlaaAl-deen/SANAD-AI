@@ -70,6 +70,8 @@ return [
             'queue',
             'hold_id',
             'retention_days',
+            'profile_id',
+            'outcome',
         ],
 
         // Matched as whole underscore-separated key segments, case-insensitively.

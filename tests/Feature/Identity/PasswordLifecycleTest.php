@@ -8,8 +8,11 @@ use App\Modules\Identity\Events\AccountSuspended;
 use App\Modules\Identity\Listeners\RevokeSuspendedAccountAccess;
 use App\Modules\Notifications\Contracts\AuthenticationEmailDispatcher;
 use App\Modules\Notifications\Data\AuthenticationEmailMessage;
+use App\Modules\UserManagement\Contracts\InitialRoleSelectionContract;
+use App\Modules\UserManagement\Models\PersonalProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\DB;
 use Mockery;
 use Tests\TestCase;
 
@@ -21,6 +24,7 @@ class PasswordLifecycleTest extends TestCase
     {
         $this->withoutVite();
         $user = User::factory()->create(['password' => Hash::make('old password')]);
+        $this->completeProfileFor($user);
         $token = $user->createToken('test')->plainTextToken;
         $this->actingAs($user);
         \DB::table('sessions')->insert([
@@ -47,6 +51,7 @@ class PasswordLifecycleTest extends TestCase
     {
         $this->withoutVite();
         $user = User::factory()->create(['password' => Hash::make('old password')]);
+        $this->completeProfileFor($user);
         $user->createToken('test');
         $this->actingAs($user);
         \DB::table('sessions')->insert([
@@ -141,5 +146,24 @@ class PasswordLifecycleTest extends TestCase
 
         $this->assertDatabaseMissing('sessions', ['user_id' => $user->getKey()]);
         $this->assertDatabaseMissing('personal_access_tokens', ['tokenable_id' => $user->getKey()]);
+    }
+
+    private function completeProfileFor(User $user): void
+    {
+        $profile = PersonalProfile::query()->create([
+            'user_id' => $user->getKey(),
+            'full_name' => 'Test User',
+            'date_of_birth' => '1990-01-01',
+            'gender' => 'female',
+        ]);
+        $contract = app(InitialRoleSelectionContract::class);
+        $contract->replaceForProfile((int) $profile->getKey(), ['patient']);
+
+        DB::transaction(function () use ($profile, $contract): void {
+            $lockedProfile = PersonalProfile::query()->whereKey($profile->getKey())->lockForUpdate()->firstOrFail();
+            $this->assertTrue($contract->hasValidInitialSelectionForCompletion((int) $lockedProfile->getKey()));
+            $lockedProfile->profile_completion_status = 'complete';
+            $lockedProfile->save();
+        });
     }
 }

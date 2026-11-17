@@ -50,22 +50,38 @@ class ContractBoundaryTest extends TestCase
         ]);
     }
 
-    public function test_neither_module_depends_on_identity_or_user_management(): void
+    public function test_audit_uses_only_the_published_access_control_contract_for_authorization(): void
     {
-        foreach (['Modules/Notifications', 'Modules/Audit'] as $path) {
-            $this->assertModuleDoesNotContain($path, [
-                'App\Modules\Identity',
-                'App\Modules\UserManagement',
-                'App\Modules\AccessControl',
-            ]);
-        }
+        $this->assertModuleDoesNotContain('Modules/Audit', [
+            'App\Modules\Identity',
+            'App\Modules\UserManagement',
+            'App\Modules\AccessControl\Application',
+            'App\Modules\AccessControl\Models',
+        ]);
     }
 
-    public function test_identity_uses_public_contracts_and_future_modules_remain_absent(): void
+    public function test_user_management_uses_only_public_cross_module_contracts_for_administration(): void
+    {
+        $this->assertModuleDoesNotContain('Modules/UserManagement', [
+            'App\\Modules\\Audit\\Models',
+            'App\\Modules\\Audit\\Services',
+            'App\\Modules\\AccessControl\\Application',
+            'App\\Modules\\AccessControl\\Models',
+            'audit_logs',
+            "DB::table('roles'",
+            "DB::table('permissions'",
+        ]);
+
+        $contents = implode("\n", array_values($this->phpFiles(app_path('Modules/UserManagement'))));
+        $this->assertStringContainsString('App\\Modules\\Audit\\Contracts\\AuditRecorder', $contents);
+        $this->assertStringContainsString('App\\Modules\\AccessControl\\Contracts\\PermissionCheckContract', $contents);
+    }
+
+    public function test_identity_uses_public_contracts_and_user_management_is_independent(): void
     {
         $this->assertDirectoryExists(app_path('Modules/Identity'));
-        $this->assertDirectoryDoesNotExist(app_path('Modules/UserManagement'));
-        $this->assertDirectoryDoesNotExist(app_path('Modules/AccessControl'));
+        $this->assertDirectoryExists(app_path('Modules/UserManagement'));
+        $this->assertDirectoryExists(app_path('Modules/AccessControl'));
         $this->assertModuleDoesNotContain('Modules/Identity', [
             'HmacAttemptedIdentityHasher',
             'DatabaseAuditRecorder',
@@ -74,6 +90,14 @@ class ContractBoundaryTest extends TestCase
             'QueuedAuthenticationEmailDispatcher',
             'App\\Modules\\UserManagement',
             'App\\Modules\\AccessControl',
+        ]);
+        $this->assertModuleDoesNotContain('Modules/UserManagement', [
+            'App\\Modules\\Identity\\Models',
+            'App\\Modules\\Identity\\Services',
+            'App\\Modules\\Audit\\Models',
+            'App\\Modules\\Audit\\Services',
+            'App\\Modules\\Notifications\\Jobs',
+            'App\\Modules\\Notifications\\Services',
         ]);
     }
 
@@ -117,7 +141,7 @@ class ContractBoundaryTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
-    public function test_no_audit_or_notification_route_is_registered(): void
+    public function test_only_the_authorized_audit_history_route_is_registered(): void
     {
         $routes = collect(Route::getRoutes()->getRoutes())
             ->map(fn ($route): string => strtolower($route->uri()))
@@ -125,7 +149,7 @@ class ContractBoundaryTest extends TestCase
                 || str_contains($uri, 'notification')
                 || str_contains($uri, 'failed'));
 
-        $this->assertCount(0, $routes);
+        $this->assertSame(['admin/audit-history'], $routes->values()->all());
     }
 
     public function test_no_notification_or_delivery_table_exists(): void
