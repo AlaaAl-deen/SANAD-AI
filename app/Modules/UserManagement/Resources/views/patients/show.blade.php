@@ -11,6 +11,9 @@
             <p class="mt-2">Patient number: <strong>{{ $profile->patient_number }}</strong></p>
             <p>Created: {{ $profile->created_at?->toDateString() }}</p>
         </header>
+        <a class="inline-flex rounded-md border border-indigo-300 px-4 py-2 text-indigo-800 underline" href="{{ route('care-network.invitations.outgoing', ['patientProfile' => $profile->id]) }}">إدارة دعوات الرعاية</a>
+        <a class="inline-flex rounded-md border border-indigo-300 px-4 py-2 text-indigo-800 underline" href="{{ route('care-network.requests.incoming') }}">طلبات الارتباط الواردة</a>
+        <a class="inline-flex rounded-md border border-indigo-300 px-4 py-2 text-indigo-800 underline" href="{{ route('care-network.relationships.index') }}">علاقات الرعاية</a>
         <form method="POST" action="{{ route('usermanagement.patients.update', ['patientProfile' => $profile->id]) }}" class="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
             @csrf
             @method('PUT')

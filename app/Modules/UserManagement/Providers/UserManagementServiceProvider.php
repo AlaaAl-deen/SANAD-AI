@@ -4,13 +4,18 @@ namespace App\Modules\UserManagement\Providers;
 
 use App\Modules\Identity\Events\UserRegistrationCompleted;
 use App\Modules\UserManagement\Application\CaregiverProfileManager;
+use App\Modules\UserManagement\Application\CareNetworkProfileGateway;
 use App\Modules\UserManagement\Application\InitialRoleSelectionManager;
 use App\Modules\UserManagement\Console\Commands\EnsurePersonalProfileCommand;
 use App\Modules\UserManagement\Contracts\CaregiverProfileAvailabilityContract;
+use App\Modules\UserManagement\Contracts\CareNetworkProfileContract;
 use App\Modules\UserManagement\Contracts\InitialRoleSelectionContract;
+use App\Modules\UserManagement\Contracts\PatientAuthorizationProfileContract;
 use App\Modules\UserManagement\Domain\PersonalProfileRepository;
+use App\Modules\UserManagement\Events\PatientProfileCreatedOnBehalf;
 use App\Modules\UserManagement\Infrastructure\Logging\RegistrationProfileFailureLogger;
 use App\Modules\UserManagement\Infrastructure\Persistence\EloquentPersonalProfileRepository;
+use App\Modules\UserManagement\Listeners\AssignAuthorizedRepresentative;
 use App\Modules\UserManagement\Listeners\CreatePersonalProfileFromRegistration;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
@@ -29,11 +34,14 @@ class UserManagementServiceProvider extends ServiceProvider
         $this->app->bind(PersonalProfileRepository::class, EloquentPersonalProfileRepository::class);
         $this->app->bind(InitialRoleSelectionContract::class, InitialRoleSelectionManager::class);
         $this->app->bind(CaregiverProfileAvailabilityContract::class, CaregiverProfileManager::class);
+        $this->app->bind(CareNetworkProfileContract::class, CareNetworkProfileGateway::class);
+        $this->app->bind(PatientAuthorizationProfileContract::class, CareNetworkProfileGateway::class);
     }
 
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__.'/../Resources/views', 'user-management');
+        Event::listen(PatientProfileCreatedOnBehalf::class, AssignAuthorizedRepresentative::class);
 
         if ($this->app->runningInConsole()) {
             $this->commands([EnsurePersonalProfileCommand::class]);

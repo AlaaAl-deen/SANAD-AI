@@ -39,6 +39,24 @@ class Wp03ModuleBoundaryTest extends TestCase
         $this->assertStringNotContainsString('App\\Modules\\Identity', $command);
     }
 
+    public function test_user_management_owns_authorized_representative_persistence_and_publishes_only_scalar_lookup_data(): void
+    {
+        $contract = (string) file_get_contents(app_path('Modules/UserManagement/Contracts/PatientAuthorizationProfileContract.php'));
+        $baseContract = (string) file_get_contents(app_path('Modules/UserManagement/Contracts/CareNetworkProfileContract.php'));
+        $gateway = (string) file_get_contents(app_path('Modules/UserManagement/Application/CareNetworkProfileGateway.php'));
+        $assignmentModel = (string) file_get_contents(app_path('Modules/UserManagement/Models/AuthorizedRepresentativeAssignment.php'));
+        $listener = (string) file_get_contents(app_path('Modules/UserManagement/Listeners/AssignAuthorizedRepresentative.php'));
+
+        $this->assertStringContainsString('currentAuthorizedRepresentativeAccountId(int $patientProfileId): ?int', $contract);
+        $this->assertStringContainsString('patientProfileIdsForRepresentative(int $representativeUserId): array', $contract);
+        $this->assertStringContainsString('extends CareNetworkProfileContract', $contract);
+        $this->assertStringNotContainsString('currentAuthorizedRepresentativeAccountId', $baseContract);
+        $this->assertStringContainsString('AuthorizedRepresentativeAssignment::query()', $gateway);
+        $this->assertStringContainsString('AuthorizedRepresentativeAssignment::query()->create', $listener);
+        $this->assertStringNotContainsString('App\\Modules\\CareNetwork', $gateway);
+        $this->assertStringNotContainsString('App\\Modules\\CareNetwork', $listener);
+    }
+
     /** @return array<string, string> */
     private function phpFiles(string $directory): array
     {

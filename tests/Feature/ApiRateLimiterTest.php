@@ -3,7 +3,9 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Route;
@@ -25,19 +27,21 @@ class ApiRateLimiterTest extends TestCase
         $this->resetRateLimiterState();
     }
 
-    public function test_default_configuration_does_not_enable_api_rate_limiting(): void
+    public function test_default_configuration_enforces_a_modest_per_ip_api_limit(): void
     {
-        $this->assertNull(config('api.rate_limit.max_attempts'));
+        $this->assertSame(60, config('api.rate_limit.max_attempts'));
         $this->assertSame(60, config('api.rate_limit.decay_seconds'));
         $this->assertSame('ip', config('api.rate_limit.by'));
 
         $this->resetRateLimiterState();
 
-        for ($attempt = 1; $attempt <= 61; $attempt++) {
+        for ($attempt = 1; $attempt <= 60; $attempt++) {
             $this->getJson('/api/v1/health')
                 ->assertOk()
-                ->assertHeaderMissing('X-RateLimit-Limit');
+                ->assertHeader('X-RateLimit-Limit', '60');
         }
+
+        $this->getJson('/api/v1/health')->assertStatus(429);
     }
 
     public function test_configured_limit_allows_requests_up_to_maximum(): void
@@ -176,16 +180,14 @@ class ApiRateLimiterTest extends TestCase
     }
 
     #[DataProvider('invalidMaxAttempts')]
-    public function test_invalid_max_attempts_does_not_enable_a_limit(mixed $maxAttempts): void
+    public function test_invalid_max_attempts_falls_back_to_the_safe_default_limit(mixed $maxAttempts): void
     {
         $this->configureRateLimit($maxAttempts);
         $this->resetRateLimiterState();
 
-        for ($attempt = 1; $attempt <= 5; $attempt++) {
-            $this->getJson('/api/v1/health')
-                ->assertOk()
-                ->assertHeaderMissing('X-RateLimit-Limit');
-        }
+        $this->getJson('/api/v1/health')
+            ->assertOk()
+            ->assertHeader('X-RateLimit-Limit', '60');
     }
 
     /**
@@ -230,5 +232,51 @@ class ApiRateLimiterTest extends TestCase
     private function resetRateLimiterState(): void
     {
         Cache::store()->flush();
+    }
+
+    public function test_sensitive_web_endpoints_use_server_side_rate_limiters(): void
+    {
+        $routeLimiters = [
+            'identity.verification.confirm' => 'identity-verification',
+            'identity.registration.password.store' => 'identity-registration-password',
+            'identity.password.email' => 'identity-password-reset',
+            'identity.password.update' => 'identity-password-reset-confirm',
+            'usermanagement.patients.index' => 'patient-lookup',
+            'care-network.invitations.store' => 'care-network-create',
+            'care-network.requests.store' => 'care-network-create',
+            'care-network.invitations.accept' => 'care-network-write',
+            'care-network.requests.cancel' => 'care-network-write',
+        ];
+
+        foreach ($routeLimiters as $routeName => $limiter) {
+            $route = Route::getRoutes()->getByName($routeName);
+
+            $this->assertNotNull($route, $routeName);
+            $this->assertContains('throttle:'.$limiter, $route->middleware(), $routeName);
+        }
+    }
+
+    public function test_state_changing_web_endpoints_use_the_csrf_protected_web_group_and_non_get_methods(): void
+    {
+        $this->assertContains(PreventRequestForgery::class, app(Router::class)->getMiddlewareGroups()['web']);
+
+        foreach ([
+            'identity.register.store',
+            'identity.verification.confirm',
+            'identity.password.email',
+            'identity.password.update',
+            'usermanagement.patients.update',
+            'care-network.invitations.store',
+            'care-network.invitations.accept',
+            'care-network.requests.store',
+            'care-network.relationships.terminate',
+            'notifications.read',
+        ] as $routeName) {
+            $route = Route::getRoutes()->getByName($routeName);
+
+            $this->assertNotNull($route, $routeName);
+            $this->assertNotContains('GET', $route->methods(), $routeName);
+            $this->assertContains('web', $route->middleware(), $routeName);
+        }
     }
 }

@@ -2,6 +2,7 @@
 
 use App\Modules\AccessControl\Providers\AccessControlServiceProvider;
 use App\Modules\Audit\Providers\AuditServiceProvider;
+use App\Modules\CareNetwork\Providers\CareNetworkServiceProvider;
 use App\Modules\Identity\Providers\IdentityServiceProvider;
 use App\Modules\Notifications\Providers\NotificationsServiceProvider;
 use App\Modules\UserManagement\Providers\UserManagementServiceProvider;
@@ -16,4 +17,5 @@ return [
     NotificationsServiceProvider::class,
     IdentityServiceProvider::class,
     UserManagementServiceProvider::class,
+    CareNetworkServiceProvider::class,
 ];

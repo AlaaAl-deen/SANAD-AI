@@ -7,6 +7,7 @@ use App\Modules\UserManagement\Application\CaregiverProfileManager;
 use App\Modules\UserManagement\Application\PatientNumberAllocator;
 use App\Modules\UserManagement\Contracts\InitialRoleSelectionContract;
 use App\Modules\UserManagement\Domain\PatientNumberSequenceExhausted;
+use App\Modules\UserManagement\Models\AuthorizedRepresentativeAssignment;
 use App\Modules\UserManagement\Models\PatientNumberCounter;
 use App\Modules\UserManagement\Models\PatientProfile;
 use App\Modules\UserManagement\Models\PersonalProfile;
@@ -158,7 +159,7 @@ class PatientProfileManagementTest extends TestCase
         $this->assertDatabaseCount('patient_profiles', 0);
     }
 
-    public function test_creator_tracking_survives_later_account_linking_and_creator_scope_is_enforced(): void
+    public function test_current_representative_and_patient_account_owner_can_access_but_creator_attribution_cannot(): void
     {
         $creator = User::factory()->create();
         $other = User::factory()->create();
@@ -176,8 +177,25 @@ class PatientProfileManagementTest extends TestCase
         $target->save();
 
         $this->assertSame($creator->id, $patient->fresh()->created_by_user_id);
-        $this->actingAs($other)->get(route('usermanagement.patients.show', ['patientProfile' => $patient->id]))->assertNotFound();
         $this->actingAs($creator)->get(route('usermanagement.patients.show', ['patientProfile' => $patient->id]))->assertOk();
+
+        AuthorizedRepresentativeAssignment::query()
+            ->where('patient_profile_id', $patient->id)
+            ->delete();
+
+        $this->actingAs($creator)
+            ->get(route('usermanagement.patients.show', ['patientProfile' => $patient->id]))
+            ->assertNotFound();
+        $this->actingAs($creator)
+            ->put(route('usermanagement.patients.update', ['patientProfile' => $patient->id]), ['full_name' => 'Unauthorized Change'])
+            ->assertNotFound();
+        $this->actingAs($creator)
+            ->get(route('usermanagement.patients.index'))
+            ->assertDontSee('Linkable Person');
+
+        $this->actingAs($other)
+            ->get(route('usermanagement.patients.show', ['patientProfile' => $patient->id]))
+            ->assertOk();
     }
 
     public function test_patient_number_sequence_is_padded_unique_and_stops_at_the_maximum(): void

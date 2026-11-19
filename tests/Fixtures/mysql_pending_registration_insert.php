@@ -6,12 +6,14 @@ use App\Modules\Notifications\Data\AuthenticationEmailMessage;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\MySqlTestDatabaseGuard;
 
 $basePath = dirname(__DIR__, 2);
 require $basePath.'/vendor/autoload.php';
 
 $app = require $basePath.'/bootstrap/app.php';
 $app->make(Kernel::class)->bootstrap();
+MySqlTestDatabaseGuard::assertApplicationConfiguration();
 
 $email = $argv[1] ?? '';
 DB::connection()->getPdo();

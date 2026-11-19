@@ -6,20 +6,20 @@ use App\Modules\UserManagement\Contracts\InitialRoleSelectionContract;
 use App\Modules\UserManagement\Models\PersonalProfile;
 use App\Modules\UserManagement\Models\PersonalProfileRoleSelection;
 use Illuminate\Support\Facades\DB;
-use Tests\TestCase;
+use Tests\Support\MySqlIntegrationTestCase;
 
-class MySqlWp05IntegrationTest extends TestCase
+class MySqlWp05IntegrationTest extends MySqlIntegrationTestCase
 {
     protected function setUp(): void
     {
         parent::setUp();
 
         if (env('SANAD_MYSQL_TESTING') !== '1' || DB::connection()->getDriverName() !== 'mysql') {
-            $this->markTestSkipped('Run with SANAD_MYSQL_TESTING=1 against a dedicated isolated MySQL *_test_* schema.');
+            $this->markTestSkipped('Run the MySQL suite with phpunit.mysql.xml against sanad_ai_test.');
         }
 
-        if (! str_contains(DB::connection()->getDatabaseName(), '_test_')) {
-            $this->fail('WP05 MySQL integration is permitted only against a dedicated *_test_* schema.');
+        if (DB::connection()->getDatabaseName() !== 'sanad_ai_test') {
+            $this->fail('WP05 MySQL integration is permitted only against sanad_ai_test.');
         }
     }
 

@@ -51,6 +51,12 @@ class MetadataSanitizer
                 continue;
             }
 
+            if (! $this->hasSafeValue($key, $value)) {
+                $dropped[] = $key;
+
+                continue;
+            }
+
             if (is_string($value) && mb_strlen($value) > $maxStringLength) {
                 $dropped[] = $key;
 
@@ -72,9 +78,7 @@ class MetadataSanitizer
         }
 
         if ($dropped !== []) {
-            Log::debug('audit.metadata.keys_dropped', [
-                'keys' => array_values(array_unique($dropped)),
-            ]);
+            Log::debug('audit.metadata.fields_dropped', ['count' => count(array_unique($dropped))]);
         }
 
         return $sanitized;
@@ -97,5 +101,28 @@ class MetadataSanitizer
         }
 
         return false;
+    }
+
+    private function hasSafeValue(string $key, mixed $value): bool
+    {
+        if ($value === null) {
+            return true;
+        }
+
+        if (in_array($key, ['profile_id', 'caregiver_id', 'hold_id', 'retention_days', 'delivery_attempt', 'duration_ms'], true)) {
+            return is_numeric($value) && (float) $value >= 0;
+        }
+
+        if (! is_string($value)) {
+            return false;
+        }
+
+        return match ($key) {
+            'error_class' => preg_match('/^\\\\?[A-Za-z_][A-Za-z0-9_\\\\]{0,190}$/', $value) === 1,
+            'request_path' => str_starts_with($value, '/')
+                && ! str_contains($value, '?')
+                && preg_match('~^/[A-Za-z0-9_./{}-]{0,499}$~', $value) === 1,
+            default => preg_match('/^[A-Za-z0-9_.:-]{1,500}$/', $value) === 1,
+        };
     }
 }

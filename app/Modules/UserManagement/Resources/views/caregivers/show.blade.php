@@ -16,6 +16,9 @@
             <section class="rounded-lg border border-slate-200 bg-white p-5">
                 <h2 class="font-medium">Your Caregiver Profile is set up</h2>
                 <p class="mt-2 text-sm text-slate-600">Created {{ $caregiverProfile->created_at?->toDateString() }}.</p>
+                <a class="mt-3 inline-block text-indigo-700 underline" href="{{ route('care-network.invitations.incoming') }}">عرض دعوات الرعاية الواردة</a>
+                <a class="mt-3 inline-block text-indigo-700 underline" href="{{ route('care-network.requests.create') }}">طلب الارتباط بمريض</a>
+                <a class="mt-3 inline-block text-indigo-700 underline" href="{{ route('care-network.relationships.index') }}">علاقات الرعاية</a>
             </section>
         @elseif ($canCreate)
             <section class="rounded-lg border border-slate-200 bg-white p-5">

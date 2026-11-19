@@ -7,13 +7,17 @@ use App\Modules\Audit\Data\AuditCategory;
 use App\Modules\Audit\Data\AuditEvent;
 use App\Modules\UserManagement\Contracts\CaregiverProfileAvailabilityContract;
 use App\Modules\UserManagement\Contracts\InitialRoleSelectionContract;
+use App\Modules\UserManagement\Contracts\PatientAuthorizationProfileContract;
+use App\Modules\UserManagement\Events\PatientProfileCreatedOnBehalf;
 use App\Modules\UserManagement\Models\PatientProfile;
 use App\Modules\UserManagement\Models\PersonalProfile;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Throwable;
@@ -24,6 +28,7 @@ class PatientProfileManager
         private readonly PatientNumberAllocator $numbers,
         private readonly InitialRoleSelectionContract $roleSelections,
         private readonly CaregiverProfileAvailabilityContract $caregiverProfiles,
+        private readonly PatientAuthorizationProfileContract $authorizationProfiles,
         private readonly AuditRecorder $audit,
     ) {}
 
@@ -35,7 +40,7 @@ class PatientProfileManager
 
         $existing = PatientProfile::query()->where('personal_profile_id', $personalProfileId)->first();
         if ($existing !== null) {
-            $this->assertOriginalCreator($existing, $userId);
+            $this->assertCanManagePatientProfile($existing, $userId);
 
             return ['profile' => $this->loadDetail($existing), 'created' => false];
         }
@@ -58,7 +63,7 @@ class PatientProfileManager
                     ->first();
 
                 if ($existing !== null) {
-                    $this->assertOriginalCreator($existing, $userId);
+                    $this->assertCanManagePatientProfile($existing, $userId);
 
                     return [$existing, false];
                 }
@@ -77,7 +82,7 @@ class PatientProfileManager
             }
 
             $profile = PatientProfile::query()->where('personal_profile_id', $personalProfileId)->firstOrFail();
-            $this->assertOriginalCreator($profile, $userId);
+            $this->assertCanManagePatientProfile($profile, $userId);
             $created = false;
         }
 
@@ -110,11 +115,18 @@ class PatientProfileManager
                 'profile_completion_status' => 'complete',
             ]);
 
-            return PatientProfile::query()->create([
+            $patient = PatientProfile::query()->create([
                 'personal_profile_id' => $personalProfile->getKey(),
                 'patient_number' => $patientNumber,
                 'created_by_user_id' => $creatorUserId,
             ]);
+
+            Event::dispatch(new PatientProfileCreatedOnBehalf(
+                patientProfileId: (int) $patient->getKey(),
+                creatorUserId: $creatorUserId,
+            ));
+
+            return $patient;
         });
 
         $this->recordAudit($creatorUserId, 'usermanagement.patient_profile.created', (int) $patient->getKey());
@@ -122,11 +134,17 @@ class PatientProfileManager
         return $this->loadDetail($patient);
     }
 
-    public function listCreatedBy(int $userId, ?string $search = null, int $page = 1): LengthAwarePaginator
+    public function listAccessibleTo(int $userId, ?string $search = null, int $page = 1): LengthAwarePaginator
     {
+        $representedPatientIds = $this->authorizationProfiles->patientProfileIdsForRepresentative($userId);
         $query = PatientProfile::query()
             ->join('personal_profiles as patient_personal_profiles', 'patient_personal_profiles.id', '=', 'patient_profiles.personal_profile_id')
-            ->where('patient_profiles.created_by_user_id', $userId)
+            ->where(static function ($builder) use ($userId, $representedPatientIds): void {
+                $builder->where('patient_personal_profiles.user_id', $userId);
+                if ($representedPatientIds !== []) {
+                    $builder->orWhereIn('patient_profiles.id', $representedPatientIds);
+                }
+            })
             ->select('patient_profiles.*')
             ->with('personalProfile')
             ->orderBy('patient_personal_profiles.full_name')
@@ -143,26 +161,27 @@ class PatientProfileManager
         return $query->paginate(20, ['*'], 'page', max(1, $page))->withQueryString();
     }
 
-    public function getForCreator(int $userId, int $patientProfileId): PatientProfile
+    public function getAccessibleTo(int $userId, int $patientProfileId): PatientProfile
     {
         $profile = PatientProfile::query()
             ->whereKey($patientProfileId)
-            ->where('created_by_user_id', $userId)
             ->with(['personalProfile.phoneNumbers'])
             ->firstOrFail();
+
+        $this->assertCanManagePatientProfile($profile, $userId);
 
         return $profile;
     }
 
     /** @param array<string, mixed> $attributes */
-    public function updateForCreator(int $userId, int $patientProfileId, array $attributes): PatientProfile
+    public function updateForAuthorizedAccount(int $userId, int $patientProfileId, array $attributes): PatientProfile
     {
         [$profile, $changed] = DB::transaction(function () use ($userId, $patientProfileId, $attributes): array {
             $profile = PatientProfile::query()
                 ->whereKey($patientProfileId)
-                ->where('created_by_user_id', $userId)
                 ->lockForUpdate()
                 ->firstOrFail();
+            $this->assertCanManagePatientProfile($profile, $userId);
             $personalProfile = PersonalProfile::query()
                 ->whereKey($profile->personal_profile_id)
                 ->lockForUpdate()
@@ -187,7 +206,7 @@ class PatientProfileManager
             $this->recordAudit($userId, 'usermanagement.patient_personal_profile.updated', (int) $profile->getKey());
         }
 
-        return $this->getForCreator($userId, (int) $profile->getKey());
+        return $this->getAccessibleTo($userId, (int) $profile->getKey());
     }
 
     private function eligibleAccountProfile(int $userId, string $role): PersonalProfile
@@ -228,10 +247,20 @@ class PatientProfileManager
             && in_array($profile->gender, ['male', 'female'], true);
     }
 
-    private function assertOriginalCreator(PatientProfile $profile, int $userId): void
+    private function assertCanManagePatientProfile(PatientProfile $profile, int $userId): void
     {
-        if ((int) $profile->created_by_user_id !== $userId) {
-            throw new AuthorizationException('This Patient Profile is not available to this creator.');
+        $accountOwnerId = PersonalProfile::query()
+            ->whereKey($profile->personal_profile_id)
+            ->value('user_id');
+        $isAccountOwner = $accountOwnerId !== null && (int) $accountOwnerId === $userId;
+        $isCurrentRepresentative = in_array(
+            (int) $profile->getKey(),
+            $this->authorizationProfiles->patientProfileIdsForRepresentative($userId),
+            true,
+        );
+
+        if (! $isAccountOwner && ! $isCurrentRepresentative) {
+            throw (new ModelNotFoundException)->setModel(PatientProfile::class, [(int) $profile->getKey()]);
         }
     }
 

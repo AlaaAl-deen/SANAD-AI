@@ -6,14 +6,13 @@ use App\Models\User;
 use App\Modules\AccessControl\Application\RoleAssignmentManager;
 use App\Modules\AccessControl\Permissions\ApprovedPermission;
 use App\Modules\Audit\Contracts\AuditRecorder;
-use App\Modules\Audit\Data\AuditCategory;
 use App\Modules\Audit\Data\AuditEvent;
 use App\Modules\UserManagement\Models\CaregiverProfile;
 use App\Modules\UserManagement\Models\PatientProfile;
 use App\Modules\UserManagement\Models\PersonalProfile;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
-use Mockery;
+use Illuminate\Support\Str;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -171,6 +170,10 @@ class AdministrativeAccessTest extends TestCase
             'logging.channels.wp08_test' => ['driver' => 'single', 'path' => $logPath, 'level' => 'debug'],
             'audit.operations_channel' => 'wp08_test',
         ]);
+        // Provision the role before installing the failing audit fake: role
+        // assignment is a separate, after-commit audited operation.
+        $admin = $this->systemAdministrator();
+
         $this->app->instance(AuditRecorder::class, new class implements AuditRecorder
         {
             public function record(AuditEvent $event): void
@@ -179,7 +182,6 @@ class AdministrativeAccessTest extends TestCase
             }
         });
 
-        $admin = $this->systemAdministrator();
         $profile = $this->personalProfile('Audit Failure Owner');
         $secretPhoneValue = '+1-555-555-0177';
         $phone = $profile->phoneNumbers()->create(['phone_number' => $secretPhoneValue]);
@@ -212,7 +214,7 @@ class AdministrativeAccessTest extends TestCase
             'subject_type' => 'profile_phone_number',
             'subject_id' => '44',
             'attempted_identity_hmac' => null,
-            'correlation_id' => (string) \Illuminate\Support\Str::uuid7(),
+            'correlation_id' => (string) Str::uuid7(),
             'ip_address' => '127.0.0.1',
             'user_agent' => 'private agent',
             'metadata' => json_encode(['profile_id' => 12, 'outcome' => 'success', 'reason_code' => $sensitiveMetadataValue]),

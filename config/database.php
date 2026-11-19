@@ -64,6 +64,26 @@ return [
             ]) : [],
         ],
 
+        'mysql_testing' => [
+            'driver' => 'mysql',
+            'url' => null,
+            'host' => env('MYSQL_TEST_DB_HOST'),
+            'port' => env('MYSQL_TEST_DB_PORT'),
+            'database' => env('MYSQL_TEST_DB_DATABASE'),
+            'username' => env('MYSQL_TEST_DB_USERNAME'),
+            'password' => env('MYSQL_TEST_DB_PASSWORD'),
+            'unix_socket' => null,
+            'charset' => 'utf8mb4',
+            'collation' => 'utf8mb4_unicode_ci',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => 'InnoDB',
+            'options' => extension_loaded('pdo_mysql') ? array_filter([
+                (PHP_VERSION_ID >= 80500 ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_TEST_DB_SSL_CA'),
+            ]) : [],
+        ],
+
         'mariadb' => [
             'driver' => 'mariadb',
             'url' => env('DB_URL'),

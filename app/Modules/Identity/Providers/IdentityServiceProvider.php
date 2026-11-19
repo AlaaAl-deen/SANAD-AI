@@ -2,7 +2,11 @@
 
 namespace App\Modules\Identity\Providers;
 
+use App\Modules\Identity\Application\DatabaseAccountDirectory;
+use App\Modules\Identity\Application\PersistedActiveAccountChecker;
 use App\Modules\Identity\Console\Commands\PurgeExpiredPendingRegistrations;
+use App\Modules\Identity\Contracts\AccountDirectoryContract;
+use App\Modules\Identity\Contracts\ActiveAccountContract;
 use App\Modules\Identity\Events\AccountReactivated;
 use App\Modules\Identity\Events\AccountSuspended;
 use App\Modules\Identity\Listeners\AuditAccountStatusChange;
@@ -16,6 +20,12 @@ use Illuminate\Support\ServiceProvider;
 
 class IdentityServiceProvider extends ServiceProvider
 {
+    public function register(): void
+    {
+        $this->app->bind(ActiveAccountContract::class, PersistedActiveAccountChecker::class);
+        $this->app->bind(AccountDirectoryContract::class, DatabaseAccountDirectory::class);
+    }
+
     public function boot(): void
     {
         Auth::provider('identity-password-reset', function ($app, array $config): EloquentUserProvider {

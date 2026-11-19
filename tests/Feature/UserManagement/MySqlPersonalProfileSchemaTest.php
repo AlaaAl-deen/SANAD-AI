@@ -2,11 +2,14 @@
 
 namespace Tests\Feature\UserManagement;
 
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
-use Tests\TestCase;
+use Tests\Support\MySqlIntegrationTestCase;
 
-class MySqlPersonalProfileSchemaTest extends TestCase
+class MySqlPersonalProfileSchemaTest extends MySqlIntegrationTestCase
 {
+    use RefreshDatabase;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -17,8 +20,8 @@ class MySqlPersonalProfileSchemaTest extends TestCase
 
         $database = DB::connection()->getDatabaseName();
 
-        if (! str_contains($database, '_test_')) {
-            $this->fail('MySQL schema verification is allowed only against an isolated *_test_* database.');
+        if ($database !== 'sanad_ai_test') {
+            $this->fail('MySQL schema verification is allowed only against sanad_ai_test.');
         }
     }
 
@@ -39,13 +42,19 @@ class MySqlPersonalProfileSchemaTest extends TestCase
             'SELECT TABLE_NAME AS table_name FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN (?, ?, ?, ?, ?, ?) ORDER BY TABLE_NAME',
             [$database, 'personal_profiles', 'profile_phone_numbers', 'personal_profile_role_selections', 'patient_number_counters', 'patient_profiles', 'caregiver_profiles'],
         );
-        $this->assertSame(['personal_profiles', 'profile_phone_numbers'], array_map(
+        $this->assertSame([
+            'caregiver_profiles',
+            'patient_number_counters',
+            'patient_profiles',
+            'personal_profiles',
+            'profile_phone_numbers',
+        ], array_values(array_map(
             static fn (object $row): string => $row->table_name,
             array_filter(
                 $wp02AndWp05Tables,
                 static fn (object $row): bool => $row->table_name !== 'personal_profile_role_selections',
             ),
-        ));
+        )));
 
         $columns = DB::select(
             'SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable, COLUMN_DEFAULT AS column_default FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN (?, ?) ORDER BY TABLE_NAME, ORDINAL_POSITION',

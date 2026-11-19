@@ -80,10 +80,10 @@ class MetadataSanitizerTest extends TestCase
     {
         $result = $this->sanitizer->sanitize([
             'component' => str_repeat('a', 501),
-            'request_path' => str_repeat('b', 500),
+            'request_path' => '/'.str_repeat('b', 499),
         ]);
 
-        $this->assertSame(['request_path' => str_repeat('b', 500)], $result);
+        $this->assertSame(['request_path' => '/'.str_repeat('b', 499)], $result);
     }
 
     public function test_metadata_is_capped_at_twenty_keys(): void
@@ -127,7 +127,7 @@ class MetadataSanitizerTest extends TestCase
         $this->assertSame([], $this->sanitizer->sanitize($metadata));
     }
 
-    public function test_dropped_key_names_are_logged_without_values(): void
+    public function test_dropped_field_diagnostics_do_not_include_keys_or_values(): void
     {
         Log::spy();
 
@@ -139,8 +139,9 @@ class MetadataSanitizerTest extends TestCase
         Log::shouldHaveReceived('debug')
             ->once()
             ->withArgs(function (string $message, array $context): bool {
-                return $message === 'audit.metadata.keys_dropped'
-                    && $context['keys'] === ['password']
+                return $message === 'audit.metadata.fields_dropped'
+                    && $context['count'] === 1
+                    && ! str_contains(json_encode($context), 'password')
                     && ! str_contains(json_encode($context), 'do-not-log-this-value');
             });
 
@@ -155,9 +156,18 @@ class MetadataSanitizerTest extends TestCase
     public function test_null_and_boolean_values_are_retained(): void
     {
         $this->assertSame(
-            ['hold_id' => null, 'status_to' => true],
+            ['hold_id' => null],
             $this->sanitizer->sanitize(['hold_id' => null, 'status_to' => true]),
         );
+    }
+
+    public function test_sensitive_free_text_in_an_allowlisted_field_is_dropped(): void
+    {
+        $this->assertSame([], $this->sanitizer->sanitize([
+            'reason_code' => 'diagnosis type 2 diabetes',
+            'component' => 'person@example.test',
+            'request_path' => '/patients/7?token=secret',
+        ]));
     }
 
     protected function tearDown(): void

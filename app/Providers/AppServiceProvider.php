@@ -27,6 +27,7 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->registerApiRateLimiter();
         $this->registerIdentityRegistrationLimiter();
+        $this->registerSecurityRateLimiters();
     }
 
     private function registerIdentityRegistrationLimiter(): void
@@ -53,9 +54,7 @@ class AppServiceProvider extends ServiceProvider
         RateLimiter::for('api', function (Request $request) {
             $definition = config('api.rate_limit');
 
-            if (! is_array($definition)) {
-                return Limit::none();
-            }
+            $definition = is_array($definition) ? $definition : [];
 
             $maxAttempts = filter_var(
                 $definition['max_attempts'] ?? null,
@@ -64,7 +63,7 @@ class AppServiceProvider extends ServiceProvider
             );
 
             if ($maxAttempts === false) {
-                return Limit::none();
+                $maxAttempts = 60;
             }
 
             $decaySeconds = filter_var(
@@ -91,5 +90,22 @@ class AppServiceProvider extends ServiceProvider
                 $request->user('sanctum')?->getAuthIdentifier() ?? $request->ip(),
             );
         });
+    }
+
+    private function registerSecurityRateLimiters(): void
+    {
+        foreach ([
+            'identity-verification' => 10,
+            'identity-password-reset' => 5,
+            'identity-password-reset-confirm' => 10,
+            'identity-registration-password' => 5,
+            'patient-lookup' => 30,
+            'care-network-write' => 20,
+            'care-network-create' => 5,
+        ] as $name => $maxAttempts) {
+            RateLimiter::for($name, static function (Request $request) use ($maxAttempts): Limit {
+                return Limit::perMinute($maxAttempts)->by($request->ip() ?? 'unknown');
+            });
+        }
     }
 }

@@ -8,9 +8,10 @@ use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Tests\TestCase;
+use Tests\Support\MySqlIntegrationTestCase;
+use Tests\Support\MySqlTestDatabaseGuard;
 
-class MySqlIdentityIntegrationTest extends TestCase
+class MySqlIdentityIntegrationTest extends MySqlIntegrationTestCase
 {
     use RefreshDatabase;
 
@@ -19,7 +20,7 @@ class MySqlIdentityIntegrationTest extends TestCase
         parent::setUp();
 
         if (env('SANAD_MYSQL_TESTING') !== '1' || DB::connection()->getDriverName() !== 'mysql') {
-            $this->markTestSkipped('Run with SANAD_MYSQL_TESTING=1 and a dedicated MySQL test database.');
+            $this->markTestSkipped('Run the MySQL suite with phpunit.mysql.xml against sanad_ai_test.');
         }
     }
 
@@ -78,9 +79,9 @@ class MySqlIdentityIntegrationTest extends TestCase
     public function test_concurrent_first_registration_attempts_cannot_create_duplicate_rows(): void
     {
         $email = 'race@example.test';
-        $connectionConfig = config('database.connections.mysql');
-        $connectionConfig['database'] = DB::connection()->getDatabaseName();
+        $connectionConfig = config('database.connections.mysql_testing');
         config(['database.connections.identity_race' => $connectionConfig]);
+        MySqlTestDatabaseGuard::assertConnectionUsesTestingConfiguration('identity_race');
         DB::purge('identity_race');
         $writer = DB::connection('identity_race');
         $writer->beginTransaction();
@@ -134,9 +135,9 @@ class MySqlIdentityIntegrationTest extends TestCase
     public function test_concurrent_resend_waits_for_the_locked_counter_and_cannot_bypass_cooldown(): void
     {
         $email = 'resend-race@example.test';
-        $connectionConfig = config('database.connections.mysql');
-        $connectionConfig['database'] = DB::connection()->getDatabaseName();
+        $connectionConfig = config('database.connections.mysql_testing');
         config(['database.connections.identity_resend_race' => $connectionConfig]);
+        MySqlTestDatabaseGuard::assertConnectionUsesTestingConfiguration('identity_resend_race');
         DB::purge('identity_resend_race');
         $writer = DB::connection('identity_resend_race');
         $writer->table('pending_registrations')->insert([

@@ -2,11 +2,14 @@
 
 namespace App\Modules\AccessControl\Application;
 
+use App\Modules\AccessControl\Events\AccessControlChanged;
 use App\Modules\AccessControl\Models\Role;
 use App\Modules\AccessControl\Permissions\ApprovedPermission;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -24,7 +27,7 @@ class RoleAssignmentManager
     {
         $accountId = $this->persistedAccountId($account);
 
-        DB::transaction(function () use ($accountId): void {
+        [$roleId, $addedPermissions, $removedPermissions, $roleAssigned] = DB::transaction(function () use ($accountId): array {
             $now = now('UTC');
             DB::table('roles')->insertOrIgnore([
                 'name' => 'system_admin',
@@ -48,6 +51,15 @@ class RoleAssignmentManager
             if ($existingAccountIds->contains(static fn ($existingId): bool => (int) $existingId !== $accountId)) {
                 throw new RuntimeException('The initial system administrator has already been provisioned.');
             }
+
+            $existingPermissionNames = DB::table('permissions')
+                ->join('role_permissions', 'permissions.id', '=', 'role_permissions.permission_id')
+                ->where('role_permissions.role_id', $roleId)
+                ->pluck('permissions.name')->all();
+            $hadAccountRole = DB::table('account_roles')
+                ->where('user_id', $accountId)
+                ->where('role_id', $roleId)
+                ->exists();
 
             DB::table('permissions')->insertOrIgnore(array_map(
                 static fn (string $name): array => [
@@ -78,7 +90,24 @@ class RoleAssignmentManager
                 'user_id' => $accountId,
                 'role_id' => $roleId,
             ]);
+
+            return [
+                (int) $roleId,
+                array_values(array_diff(ApprovedPermission::ALL, $existingPermissionNames)),
+                array_values(array_diff($existingPermissionNames, ApprovedPermission::ALL)),
+                ! $hadAccountRole,
+            ];
         });
+
+        foreach ($addedPermissions as $permission) {
+            Event::dispatch(new AccessControlChanged('permission.assigned', 'role', $roleId, $this->actorId(), $permission));
+        }
+        foreach ($removedPermissions as $permission) {
+            Event::dispatch(new AccessControlChanged('permission.removed', 'role', $roleId, $this->actorId(), $permission));
+        }
+        if ($roleAssigned) {
+            Event::dispatch(new AccessControlChanged('role.assigned', 'user', $accountId, $this->actorId(), 'system_admin'));
+        }
     }
 
     public function createRole(string $name): Role
@@ -89,7 +118,10 @@ class RoleAssignmentManager
             throw new InvalidArgumentException('A role name between 1 and 100 characters is required.');
         }
 
-        return Role::query()->create(['name' => $name]);
+        $role = Role::query()->create(['name' => $name]);
+        Event::dispatch(new AccessControlChanged('role.created', 'role', (int) $role->getKey(), $this->actorId()));
+
+        return $role;
     }
 
     public function assignPermissionToRole(string $roleName, string $permissionIdentifier): void
@@ -119,6 +151,7 @@ class RoleAssignmentManager
                 'permission_id' => $permissionId,
             ]);
         });
+        Event::dispatch(new AccessControlChanged('permission.assigned', 'role', (int) Role::query()->where('name', $roleName)->value('id'), $this->actorId(), $permissionIdentifier));
     }
 
     public function removePermissionFromRole(string $roleName, string $permissionIdentifier): void
@@ -128,10 +161,13 @@ class RoleAssignmentManager
             $permissionId = DB::table('permissions')->where('name', $permissionIdentifier)->value('id');
 
             if ($roleId !== null && $permissionId !== null) {
-                DB::table('role_permissions')
+                $removed = DB::table('role_permissions')
                     ->where('role_id', $roleId)
                     ->where('permission_id', $permissionId)
                     ->delete();
+                if ($removed > 0) {
+                    Event::dispatch(new AccessControlChanged('permission.removed', 'role', (int) $roleId, $this->actorId(), $permissionIdentifier));
+                }
             }
         });
     }
@@ -152,6 +188,7 @@ class RoleAssignmentManager
                 'role_id' => $roleId,
             ]);
         });
+        Event::dispatch(new AccessControlChanged('role.assigned', 'user', $accountId, $this->actorId(), $roleName));
     }
 
     public function removeRoleFromAccount(Authenticatable $account, string $roleName): void
@@ -160,11 +197,21 @@ class RoleAssignmentManager
         $roleId = Role::query()->where('name', $roleName)->value('id');
 
         if ($roleId !== null) {
-            DB::table('account_roles')
+            $removed = DB::table('account_roles')
                 ->where('user_id', $accountId)
                 ->where('role_id', $roleId)
                 ->delete();
+            if ($removed > 0) {
+                Event::dispatch(new AccessControlChanged('role.removed', 'user', $accountId, $this->actorId(), $roleName));
+            }
         }
+    }
+
+    private function actorId(): ?int
+    {
+        $id = Auth::id();
+
+        return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
     }
 
     private function persistedAccountId(Authenticatable $account): int

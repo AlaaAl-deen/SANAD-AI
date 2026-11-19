@@ -141,7 +141,7 @@ class ContractBoundaryTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
-    public function test_only_the_authorized_audit_history_route_is_registered(): void
+    public function test_only_the_authorized_audit_history_and_in_app_notification_routes_are_registered(): void
     {
         $routes = collect(Route::getRoutes()->getRoutes())
             ->map(fn ($route): string => strtolower($route->uri()))
@@ -149,12 +149,17 @@ class ContractBoundaryTest extends TestCase
                 || str_contains($uri, 'notification')
                 || str_contains($uri, 'failed'));
 
-        $this->assertSame(['admin/audit-history'], $routes->values()->all());
+        $this->assertSame([
+            'admin/audit-history',
+            'notifications',
+            'notifications/read-all',
+            'notifications/{notification}/read',
+        ], $routes->sort()->values()->all());
     }
 
-    public function test_no_notification_or_delivery_table_exists(): void
+    public function test_notifications_are_persisted_without_delivery_table(): void
     {
-        $this->assertFalse(Schema::hasTable('notifications'));
+        $this->assertTrue(Schema::hasTable('in_app_notifications'));
         $this->assertFalse(Schema::hasTable('notification_deliveries'));
     }
 

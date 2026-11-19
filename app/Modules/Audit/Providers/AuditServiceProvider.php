@@ -2,18 +2,21 @@
 
 namespace App\Modules\Audit\Providers;
 
+use App\Modules\AccessControl\Events\AccessControlChanged;
 use App\Modules\Audit\Console\Commands\PlaceAuditRetentionHold;
 use App\Modules\Audit\Console\Commands\PurgeExpiredAuditLogs;
 use App\Modules\Audit\Console\Commands\ReleaseAuditRetentionHold;
 use App\Modules\Audit\Contracts\AttemptedIdentityHasher;
 use App\Modules\Audit\Contracts\AuditReader;
 use App\Modules\Audit\Contracts\AuditRecorder;
+use App\Modules\Audit\Listeners\RecordAccessControlChange;
 use App\Modules\Audit\Services\DatabaseAuditReader;
 use App\Modules\Audit\Services\DatabaseAuditRecorder;
 use App\Modules\Audit\Services\FailOpenAuditRecorder;
 use App\Modules\Audit\Services\HmacAttemptedIdentityHasher;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 
 class AuditServiceProvider extends ServiceProvider
@@ -33,6 +36,7 @@ class AuditServiceProvider extends ServiceProvider
     public function boot(): void
     {
         HmacAttemptedIdentityHasher::assertConfigured();
+        Event::listen(AccessControlChanged::class, RecordAccessControlChange::class);
 
         if ($this->app->runningInConsole()) {
             $this->commands([

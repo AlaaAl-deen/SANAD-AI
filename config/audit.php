@@ -71,6 +71,7 @@ return [
             'hold_id',
             'retention_days',
             'profile_id',
+            'caregiver_id',
             'outcome',
         ],
 

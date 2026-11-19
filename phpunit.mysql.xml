@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         colors="true"
+>
+    <testsuites>
+        <testsuite name="MySQL test environment safety">
+            <file>tests/Feature/Database/MySqlTestDatabaseGuardTest.php</file>
+            <file>tests/Feature/Database/MySqlTestEnvironmentBootstrapTest.php</file>
+            <file>tests/Feature/AccessControl/MySqlAccessControlSchemaTest.php</file>
+            <file>tests/Feature/Identity/MySqlIdentityIntegrationTest.php</file>
+            <file>tests/Feature/UserManagement/MySqlPersonalProfileSchemaTest.php</file>
+            <file>tests/Feature/UserManagement/MySqlWp03IntegrationTest.php</file>
+            <file>tests/Feature/UserManagement/MySqlWp05IntegrationTest.php</file>
+            <file>tests/Feature/UserManagement/MySqlWp06IntegrationTest.php</file>
+            <file>tests/Feature/UserManagement/MySqlWp07IntegrationTest.php</file>
+            <file>tests/Feature/CareNetwork/AuthorizedRepresentativeTest.php</file>
+            <file>tests/Feature/CareNetwork/CareInvitationWorkflowTest.php</file>
+            <file>tests/Feature/CareNetwork/CaregiverRequestWorkflowTest.php</file>
+            <file>tests/Feature/CareNetwork/CareRelationshipLifecycleTest.php</file>
+            <file>tests/Feature/CareNetwork/CareRelationshipAccessAuthorizationTest.php</file>
+            <file>tests/Feature/CareNetwork/MySqlCareInvitationConcurrencyTest.php</file>
+            <file>tests/Feature/Notifications/InAppNotificationsTest.php</file>
+            <file>tests/MySql/Notifications/CareNetworkNotificationAfterCommitTest.php</file>
+            <file>tests/MySql/Notifications/MySqlInAppNotificationIdempotencyTest.php</file>
+            <file>tests/MySql/Notifications/CareNetworkNotificationWorkflowTest.php</file>
+            <file>tests/MySql/Audit/CrossModuleAuditIntegrationTest.php</file>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>app</directory>
+        </include>
+    </source>
+    <php>
+        <env name="APP_ENV" value="testing" force="true"/>
+        <env name="DB_CONNECTION" value="mysql_testing" force="true"/>
+        <env name="DB_URL" value="" force="true"/>
+        <env name="MYSQL_TEST_DB_HOST" value="127.0.0.1" force="true"/>
+        <env name="MYSQL_TEST_DB_PORT" value="3306" force="true"/>
+        <env name="MYSQL_TEST_DB_DATABASE" value="sanad_ai_test" force="true"/>
+        <env name="SANAD_MYSQL_TESTING" value="1" force="true"/>
+    </php>
+</phpunit>

@@ -4,20 +4,20 @@ namespace Tests\Feature\UserManagement;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Tests\TestCase;
+use Tests\Support\MySqlIntegrationTestCase;
 
-class MySqlWp07IntegrationTest extends TestCase
+class MySqlWp07IntegrationTest extends MySqlIntegrationTestCase
 {
     protected function setUp(): void
     {
         parent::setUp();
 
         if (env('SANAD_MYSQL_TESTING') !== '1' || DB::connection()->getDriverName() !== 'mysql') {
-            $this->markTestSkipped('Run with SANAD_MYSQL_TESTING=1 against a dedicated isolated MySQL *_test_* schema.');
+            $this->markTestSkipped('Run the MySQL suite with phpunit.mysql.xml against sanad_ai_test.');
         }
 
-        if (! str_contains(DB::connection()->getDatabaseName(), '_test_')) {
-            $this->fail('WP07 MySQL integration is permitted only against a dedicated *_test_* schema.');
+        if (DB::connection()->getDatabaseName() !== 'sanad_ai_test') {
+            $this->fail('WP07 MySQL integration is permitted only against sanad_ai_test.');
         }
 
         foreach (['caregiver_profiles', 'personal_profiles'] as $table) {

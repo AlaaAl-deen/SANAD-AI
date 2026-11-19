@@ -29,6 +29,7 @@ class AuditConfigTest extends TestCase
             'hold_id',
             'retention_days',
             'profile_id',
+            'caregiver_id',
             'outcome',
         ], config('audit.metadata.allowed_keys'));
     }

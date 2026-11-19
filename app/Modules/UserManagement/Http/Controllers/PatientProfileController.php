@@ -20,7 +20,7 @@ class PatientProfileController extends Controller
             'page' => ['sometimes', 'integer', 'min:1', 'max:1000000'],
         ]);
 
-        $patients = $profiles->listCreatedBy(
+        $patients = $profiles->listAccessibleTo(
             (int) $request->user()->getAuthIdentifier(),
             $filters['q'] ?? null,
             $filters['page'] ?? 1,
@@ -94,7 +94,7 @@ class PatientProfileController extends Controller
 
     public function show(Request $request, int $patientProfile, PatientProfileManager $profiles): View|JsonResponse
     {
-        $profile = $profiles->getForCreator(
+        $profile = $profiles->getAccessibleTo(
             (int) $request->user()->getAuthIdentifier(),
             $patientProfile,
         );
@@ -115,7 +115,7 @@ class PatientProfileController extends Controller
             'address' => ['sometimes', 'nullable', 'string'],
         ]);
 
-        $profile = $profiles->updateForCreator(
+        $profile = $profiles->updateForAuthorizedAccount(
             (int) $request->user()->getAuthIdentifier(),
             $patientProfile,
             $data,

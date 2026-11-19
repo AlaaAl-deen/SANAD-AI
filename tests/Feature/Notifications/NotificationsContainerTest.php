@@ -32,6 +32,7 @@ class NotificationsContainerTest extends TestCase
             'notifications::mail.password-reset',
             'notifications::mail.text.verification',
             'notifications::mail.text.password-reset',
+            'notifications::in-app.index',
         ] as $view) {
             $this->assertTrue(view()->exists($view), "View [{$view}] does not resolve.");
         }
@@ -45,17 +46,23 @@ class NotificationsContainerTest extends TestCase
         );
     }
 
-    public function test_no_notification_route_is_registered(): void
+    public function test_authenticated_in_app_notification_routes_are_registered(): void
     {
         $routes = collect(Route::getRoutes()->getRoutes())
-            ->filter(fn ($route): bool => str_contains(strtolower($route->uri()), 'notification'));
+            ->map(fn ($route): string => strtolower($route->uri()))
+            ->filter(fn (string $uri): bool => str_contains($uri, 'notification'))
+            ->sort()->values();
 
-        $this->assertCount(0, $routes);
+        $this->assertSame([
+            'notifications',
+            'notifications/read-all',
+            'notifications/{notification}/read',
+        ], $routes->all());
     }
 
-    public function test_no_notification_or_delivery_table_exists(): void
+    public function test_in_app_notification_table_exists_without_delivery_table(): void
     {
-        $this->assertFalse(Schema::hasTable('notifications'));
+        $this->assertTrue(Schema::hasTable('in_app_notifications'));
         $this->assertFalse(Schema::hasTable('notification_deliveries'));
     }
 
@@ -76,9 +83,9 @@ class NotificationsContainerTest extends TestCase
         foreach ([
             'Illuminate\Notifications',
             'Notifiable',
-            'Notification::',
+            'Illuminate\Notifications\Notification',
+            'Notification::route(',
             'notification_deliveries',
-            'read_at',
         ] as $forbidden) {
             $this->assertStringNotContainsString($forbidden, $contents, "Unexpected [{$forbidden}] in Notifications.");
         }

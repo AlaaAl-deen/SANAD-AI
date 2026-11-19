@@ -9,20 +9,20 @@ use App\Modules\UserManagement\Domain\PersonalProfileProvisioningResult;
 use App\Modules\UserManagement\Domain\ReferencedAccountNotFound;
 use App\Modules\UserManagement\Models\PersonalProfile;
 use Illuminate\Support\Facades\DB;
-use Tests\TestCase;
+use Tests\Support\MySqlIntegrationTestCase;
 
-class MySqlWp03IntegrationTest extends TestCase
+class MySqlWp03IntegrationTest extends MySqlIntegrationTestCase
 {
     protected function setUp(): void
     {
         parent::setUp();
 
         if (env('SANAD_MYSQL_TESTING') !== '1' || DB::connection()->getDriverName() !== 'mysql') {
-            $this->markTestSkipped('Run with SANAD_MYSQL_TESTING=1 against a dedicated isolated MySQL *_test_* schema.');
+            $this->markTestSkipped('Run the MySQL suite with phpunit.mysql.xml against sanad_ai_test.');
         }
 
-        if (! str_contains(DB::connection()->getDatabaseName(), '_test_')) {
-            $this->fail('WP03 MySQL integration is permitted only against a dedicated *_test_* schema.');
+        if (DB::connection()->getDatabaseName() !== 'sanad_ai_test') {
+            $this->fail('WP03 MySQL integration is permitted only against sanad_ai_test.');
         }
     }
 
