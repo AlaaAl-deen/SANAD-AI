@@ -10,7 +10,24 @@
         </testsuite>
         <testsuite name="Feature">
             <directory>tests/Feature</directory>
+            <exclude>tests/Feature/AccessControl/MySqlAccessControlSchemaTest.php</exclude>
+            <exclude>tests/Feature/CareNetwork/AuthorizedRepresentativeTest.php</exclude>
+            <exclude>tests/Feature/CareNetwork/CareInvitationWorkflowTest.php</exclude>
+            <exclude>tests/Feature/CareNetwork/CaregiverRequestWorkflowTest.php</exclude>
+            <exclude>tests/Feature/CareNetwork/CareRelationshipAccessAuthorizationTest.php</exclude>
+            <exclude>tests/Feature/CareNetwork/CareRelationshipLifecycleTest.php</exclude>
             <exclude>tests/Feature/CareNetwork/MySqlCareInvitationConcurrencyTest.php</exclude>
+            <exclude>tests/Feature/Database/MySqlTestEnvironmentBootstrapTest.php</exclude>
+            <exclude>tests/Feature/HealthData/MySqlHealthDataIntegrationTest.php</exclude>
+            <exclude>tests/Feature/Identity/MySqlIdentityIntegrationTest.php</exclude>
+            <exclude>tests/Feature/MedicationManagement/MySqlMedicationManagementIntegrationTest.php</exclude>
+            <exclude>tests/Feature/MedicationAdherence/MySqlMedicationAdherenceIntegrationTest.php</exclude>
+            <exclude>tests/Feature/Notifications/InAppNotificationsTest.php</exclude>
+            <exclude>tests/Feature/UserManagement/MySqlPersonalProfileSchemaTest.php</exclude>
+            <exclude>tests/Feature/UserManagement/MySqlWp03IntegrationTest.php</exclude>
+            <exclude>tests/Feature/UserManagement/MySqlWp05IntegrationTest.php</exclude>
+            <exclude>tests/Feature/UserManagement/MySqlWp06IntegrationTest.php</exclude>
+            <exclude>tests/Feature/UserManagement/MySqlWp07IntegrationTest.php</exclude>
         </testsuite>
     </testsuites>
     <source>

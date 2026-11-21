@@ -7,6 +7,9 @@
         <testsuite name="MySQL test environment safety">
             <file>tests/Feature/Database/MySqlTestDatabaseGuardTest.php</file>
             <file>tests/Feature/Database/MySqlTestEnvironmentBootstrapTest.php</file>
+            <file>tests/Feature/HealthData/MySqlHealthDataIntegrationTest.php</file>
+            <file>tests/Feature/MedicationManagement/MySqlMedicationManagementIntegrationTest.php</file>
+            <file>tests/Feature/MedicationAdherence/MySqlMedicationAdherenceIntegrationTest.php</file>
             <file>tests/Feature/AccessControl/MySqlAccessControlSchemaTest.php</file>
             <file>tests/Feature/Identity/MySqlIdentityIntegrationTest.php</file>
             <file>tests/Feature/UserManagement/MySqlPersonalProfileSchemaTest.php</file>

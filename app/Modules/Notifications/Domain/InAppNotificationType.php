@@ -11,6 +11,9 @@ enum InAppNotificationType: string
     case CaregiverRequestApproved = 'care.request.approved';
     case CaregiverRequestRejected = 'care.request.rejected';
     case RelationshipTerminated = 'care.relationship.terminated';
+    case MedicationBeforeDose = 'medication_adherence.before_dose';
+    case MedicationDoseDue = 'medication_adherence.dose_due';
+    case MedicationDoseMissed = 'medication_adherence.dose_missed';
 
     public function title(): string
     {
@@ -42,6 +45,9 @@ enum InAppNotificationType: string
             self::CaregiverRequestApproved => 'caregiver_request_approved',
             self::CaregiverRequestRejected => 'caregiver_request_rejected',
             self::RelationshipTerminated => 'relationship_terminated',
+            self::MedicationBeforeDose => 'medication_before_dose',
+            self::MedicationDoseDue => 'medication_dose_due',
+            self::MedicationDoseMissed => 'medication_dose_missed',
         };
     }
 }

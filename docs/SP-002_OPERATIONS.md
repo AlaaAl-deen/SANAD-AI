@@ -49,6 +49,20 @@ web or worker processes. The key is never printed by readiness checks.
 
 ## Queue and scheduler
 
+### Medication adherence reminder recovery
+
+Medication adherence processing must run at the top level, outside any
+caller-owned database transaction. Legacy reminders marked
+`LEGACY_UNKNOWN` are handled conservatively: one historical notification with
+the expected event key and type can recover its recipient; multiple possible
+recipients or no historical notification leave the reminder preserved and
+suppressed. Operator review is required for these suppressed legacy reminders;
+the system does not select a replacement recipient automatically. New
+`UNRESOLVED` reminders may resolve the current patient owner once before
+dispatch and then persist that recipient snapshot. A `SNAPSHOTTED` reminder
+with no recipient ID is inconsistent and is preserved in `SUPPRESSED` state
+for operator review. None of these cases should be redirected automatically.
+
 Run a persistent worker under the deployment process manager:
 
 ```text

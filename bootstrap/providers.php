@@ -3,7 +3,10 @@
 use App\Modules\AccessControl\Providers\AccessControlServiceProvider;
 use App\Modules\Audit\Providers\AuditServiceProvider;
 use App\Modules\CareNetwork\Providers\CareNetworkServiceProvider;
+use App\Modules\HealthData\Providers\HealthDataServiceProvider;
 use App\Modules\Identity\Providers\IdentityServiceProvider;
+use App\Modules\MedicationAdherence\Providers\MedicationAdherenceServiceProvider;
+use App\Modules\MedicationManagement\Providers\MedicationManagementServiceProvider;
 use App\Modules\Notifications\Providers\NotificationsServiceProvider;
 use App\Modules\UserManagement\Providers\UserManagementServiceProvider;
 use App\Providers\AppServiceProvider;
@@ -18,4 +21,7 @@ return [
     IdentityServiceProvider::class,
     UserManagementServiceProvider::class,
     CareNetworkServiceProvider::class,
+    HealthDataServiceProvider::class,
+    MedicationManagementServiceProvider::class,
+    MedicationAdherenceServiceProvider::class,
 ];

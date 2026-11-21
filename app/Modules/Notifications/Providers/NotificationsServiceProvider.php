@@ -5,7 +5,11 @@ namespace App\Modules\Notifications\Providers;
 use App\Modules\CareNetwork\Events\CareInvitationCreated;
 use App\Modules\CareNetwork\Events\CareInvitationResponded;
 use App\Modules\CareNetwork\Events\CareRelationshipTerminated;
+use App\Modules\Notifications\Application\InAppNotificationWriter;
 use App\Modules\Notifications\Contracts\AuthenticationEmailDispatcher;
+use App\Modules\Notifications\Contracts\InAppNotificationDispatcher;
+use App\Modules\Notifications\Application\DatabaseNotificationRecipientRecovery;
+use App\Modules\Notifications\Contracts\NotificationRecipientRecoveryContract;
 use App\Modules\Notifications\Listeners\HandleCareNetworkNotifications;
 use App\Modules\Notifications\Models\InAppNotification;
 use App\Modules\Notifications\Services\QueuedAuthenticationEmailDispatcher;
@@ -22,6 +26,8 @@ class NotificationsServiceProvider extends ServiceProvider
             AuthenticationEmailDispatcher::class,
             QueuedAuthenticationEmailDispatcher::class,
         );
+        $this->app->bind(InAppNotificationDispatcher::class, InAppNotificationWriter::class);
+        $this->app->bind(NotificationRecipientRecoveryContract::class, DatabaseNotificationRecipientRecovery::class);
     }
 
     public function boot(): void
