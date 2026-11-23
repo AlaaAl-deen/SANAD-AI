@@ -21,6 +21,7 @@ use Carbon\CarbonImmutable;
 use DateTimeZone;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Throwable;
@@ -153,6 +154,29 @@ final class DoseOccurrenceManager
         $this->authorize($actor, $patientId);
 
         return DoseOccurrence::query()->where('patient_profile_id', $patientId)->with('events')->orderByDesc('scheduled_at')->paginate(min(100, max(1, $perPage)));
+    }
+
+    /**
+     * @return array{today: LengthAwarePaginator, upcoming: LengthAwarePaginator, history: LengthAwarePaginator}
+     */
+    public function listSections(Authenticatable $actor, int $patientId, int $perPage = 20): array
+    {
+        $this->authorize($actor, $patientId);
+
+        $perPage = min(100, max(1, $perPage));
+        $now = CarbonImmutable::now('UTC');
+        $zone = new DateTimeZone((string) config('medication_adherence.timezone'));
+        $tomorrowUtc = $now->setTimezone($zone)->addDay()->startOfDay()->setTimezone('UTC');
+        $base = DoseOccurrence::query()->where('patient_profile_id', $patientId)->with('events');
+
+        return [
+            'today' => (clone $base)->where('scheduled_at', '>=', $now)->where('scheduled_at', '<', $tomorrowUtc)
+                ->orderBy('scheduled_at')->paginate($perPage, ['*'], 'today_page'),
+            'upcoming' => (clone $base)->where('scheduled_at', '>=', $tomorrowUtc)
+                ->orderBy('scheduled_at')->paginate($perPage, ['*'], 'upcoming_page'),
+            'history' => (clone $base)->where('scheduled_at', '<', $now)
+                ->orderByDesc('scheduled_at')->paginate($perPage, ['*'], 'history_page'),
+        ];
     }
 
     public function act(Authenticatable $actor, int $patientId, int $occurrenceId, string $action, ?string $reason = null, ?string $actualAt = null): DoseOccurrence

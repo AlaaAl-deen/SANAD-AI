@@ -6,11 +6,13 @@ use App\Modules\Identity\Events\UserRegistrationCompleted;
 use App\Modules\UserManagement\Application\CaregiverProfileManager;
 use App\Modules\UserManagement\Application\CareNetworkProfileGateway;
 use App\Modules\UserManagement\Application\InitialRoleSelectionManager;
+use App\Modules\UserManagement\Application\PatientDirectoryReader;
 use App\Modules\UserManagement\Console\Commands\EnsurePersonalProfileCommand;
 use App\Modules\UserManagement\Contracts\CaregiverProfileAvailabilityContract;
 use App\Modules\UserManagement\Contracts\CareNetworkProfileContract;
 use App\Modules\UserManagement\Contracts\InitialRoleSelectionContract;
 use App\Modules\UserManagement\Contracts\PatientAuthorizationProfileContract;
+use App\Modules\UserManagement\Contracts\PatientDirectoryReadContract;
 use App\Modules\UserManagement\Domain\PersonalProfileRepository;
 use App\Modules\UserManagement\Events\PatientProfileCreatedOnBehalf;
 use App\Modules\UserManagement\Infrastructure\Logging\RegistrationProfileFailureLogger;
@@ -36,6 +38,7 @@ class UserManagementServiceProvider extends ServiceProvider
         $this->app->bind(CaregiverProfileAvailabilityContract::class, CaregiverProfileManager::class);
         $this->app->bind(CareNetworkProfileContract::class, CareNetworkProfileGateway::class);
         $this->app->bind(PatientAuthorizationProfileContract::class, CareNetworkProfileGateway::class);
+        $this->app->bind(PatientDirectoryReadContract::class, PatientDirectoryReader::class);
     }
 
     public function boot(): void

@@ -1,1 +1,8 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Reading history</title></head><body><main><h1>{{ $type === 'blood-pressure' ? 'Blood pressure' : 'Blood glucose' }} history</h1><a href="{{ route('health-data.index', $patientProfile) }}">Patient health data</a><ul>@foreach($readings as $item)<li><a href="{{ route('health-data.show', [$patientProfile, $type, $item->id]) }}">{{ $type === 'blood-pressure' ? $item->systolic.'/'.$item->diastolic.' mmHg' : $item->value.' '.$item->unit }}</a> · {{ $item->measured_at }} · recorded by user {{ $item->recorded_by }}</li>@endforeach</ul>{{ $readings->links() }}</main></body></html>
+@php($isPressure = $type === 'blood-pressure')
+<x-layouts.dashboard :title="$isPressure ? 'سجل ضغط الدم' : 'سجل سكر الدم'" description="عرض زمني للقراءات التي تم تسجيلها لهذا الملف." breadcrumb="القراءات الصحية / السجل">
+    <a class="health-data-back-link" href="{{ route('health-data.index', $patientProfile) }}">← العودة إلى القراءات الصحية</a>
+    <section class="health-data-history" aria-label="{{ $isPressure ? 'سجل ضغط الدم' : 'سجل سكر الدم' }}">
+        @forelse ($readings as $item)<a class="health-data-history-card" href="{{ route('health-data.show', [$patientProfile, $type, $item->id]) }}"><span class="health-data-history-icon" aria-hidden="true">{{ $isPressure ? '↗' : '+' }}</span><div><h2>{{ $isPressure ? $item->systolic.' / '.$item->diastolic.' mmHg' : $item->value.' '.$item->unit }}</h2><p>{{ $item->measured_at }}@if (! $isPressure) · {{ $item->context }}@endif</p>@if ($isPressure && $item->pulse !== null)<p>النبض {{ $item->pulse }}</p>@endif</div><span aria-hidden="true">‹</span></a>@empty<div class="health-data-empty health-data-empty--large"><span aria-hidden="true">○</span><p>لا توجد قراءات مسجلة في هذا السجل بعد.</p></div>@endforelse
+    </section>
+    <div class="health-data-pagination">{{ $readings->links() }}</div>
+</x-layouts.dashboard>

@@ -2,7 +2,6 @@
 
 namespace App\Modules\CareNetwork\Application;
 
-use App\Modules\CareNetwork\Contracts\AuthorizedRepresentativeCheckContract;
 use App\Modules\CareNetwork\Contracts\PendingPairRequestCoordinatorContract;
 use App\Modules\CareNetwork\Domain\CareRelationshipStatus;
 use App\Modules\CareNetwork\Domain\InvitationStatus;
@@ -18,8 +17,8 @@ use App\Modules\CareNetwork\Models\CareRelationship;
 use App\Modules\CareNetwork\Models\CareRelationshipPermission;
 use App\Modules\Identity\Contracts\AccountDirectoryContract;
 use App\Modules\UserManagement\Contracts\PatientAuthorizationProfileContract;
+use App\Modules\UserManagement\Data\PatientNetworkSummary;
 use Illuminate\Auth\Access\AuthorizationException;
-use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Carbon;
@@ -33,7 +32,6 @@ final class CaregiverRequestManager
     private const GENERIC_LOOKUP_ERROR = 'تعذر التحقق من بيانات المريض. راجع البريد الإلكتروني وحاول مرة أخرى.';
 
     public function __construct(
-        private readonly AuthorizedRepresentativeCheckContract $representatives,
         private readonly PendingPairRequestCoordinatorContract $pairs,
         private readonly AccountDirectoryContract $accounts,
         private readonly PatientAuthorizationProfileContract $profiles,
@@ -43,24 +41,25 @@ final class CaregiverRequestManager
     {
         $this->requireEligibleCaregiver($caregiverId);
 
-        $patientId = $this->accounts->findActiveAccountIdByEmail($patientEmail);
-        $patient = $patientId === null ? null : $this->profiles->eligiblePatientSummaryForAccount($patientId);
-        if ($patient === null || $patientId === $caregiverId) {
+        $lookupAccountId = $this->accounts->findActiveAccountIdByEmail($patientEmail);
+        $patient = $lookupAccountId === null ? null : $this->responsiblePatientForAccount($lookupAccountId);
+        $recipientId = $patient === null ? null : $this->responsibleRecipientForPatient($patient);
+        if ($patient === null || $recipientId === null || $recipientId === $caregiverId) {
             throw ValidationException::withMessages(['patient_email' => self::GENERIC_LOOKUP_ERROR]);
         }
 
         $expiresAt = Carbon::now('UTC')->addDays(7);
 
-        $request = DB::transaction(function () use ($caregiverId, $patientId, $patient, $expiresAt): CareInvitation {
-            $statuses = $this->accounts->lockAccountStatuses([$caregiverId, $patientId]);
+        $request = DB::transaction(function () use ($caregiverId, $recipientId, $patient, $expiresAt): CareInvitation {
+            $statuses = $this->accounts->lockAccountStatuses([$caregiverId, $recipientId]);
             if (($statuses[$caregiverId] ?? null) !== 'active') {
                 throw new AuthorizationException('An active Caregiver account is required.');
             }
-            if (($statuses[$patientId] ?? null) !== 'active') {
+            if (($statuses[$recipientId] ?? null) !== 'active') {
                 throw ValidationException::withMessages(['patient_email' => self::GENERIC_LOOKUP_ERROR]);
             }
             if ($this->profiles->eligibleCaregiverSummary($caregiverId) === null
-                || $this->profiles->eligiblePatientSummaryForAccount($patientId) === null) {
+                || $this->responsiblePatientForAccount($recipientId)?->patientProfileId !== $patient->patientProfileId) {
                 throw ValidationException::withMessages(['patient_email' => self::GENERIC_LOOKUP_ERROR]);
             }
 
@@ -77,17 +76,16 @@ final class CaregiverRequestManager
             $request = CareInvitation::query()->create([
                 'patient_profile_id' => $patient->patientProfileId,
                 'inviter_user_id' => $caregiverId,
-                'invitee_user_id' => $patientId,
+                'invitee_user_id' => $recipientId,
                 'request_direction' => RequestDirection::CaregiverRequest->value,
                 'status' => InvitationStatus::Pending->value,
                 'expires_at' => $expiresAt,
             ]);
 
             $this->pairs->claim($pair, RequestDirection::CaregiverRequest->value, (int) $request->getKey(), $expiresAt);
-            $representativeId = $this->profiles->currentAuthorizedRepresentativeAccountId($patient->patientProfileId);
             Event::dispatch(new CareInvitationCreated(
                 (int) $request->getKey(),
-                $representativeId ?? $patientId,
+                $recipientId,
                 RequestDirection::CaregiverRequest->value,
                 $caregiverId,
                 $patient->patientProfileId,
@@ -109,20 +107,11 @@ final class CaregiverRequestManager
     public function incoming(int $actorId): array
     {
         $this->requireCurrentActiveActor($actorId);
-        $patients = array_filter($this->profiles->patientSummariesForAccount($actorId), fn ($patient): bool => $patient->accountOwnerId === $actorId || $this->isRepresentative($actorId, $patient->patientProfileId));
-        $patientIds = array_values(array_unique(array_merge(
-            array_map(static fn ($patient): int => $patient->patientProfileId, $patients),
-            $this->profiles->patientProfileIdsForRepresentative($actorId),
-        )));
         $this->expireDue();
-
-        if ($patientIds === []) {
-            return [];
-        }
 
         return CareInvitation::query()
             ->where('request_direction', RequestDirection::CaregiverRequest->value)
-            ->whereIn('patient_profile_id', $patientIds)
+            ->where('invitee_user_id', $actorId)
             ->latest('id')->get()
             ->map(function (CareInvitation $request): array {
                 return [
@@ -136,30 +125,36 @@ final class CaregiverRequestManager
     public function respond(int $actorId, int $requestId, bool $accept): CareInvitation
     {
         $initial = $this->requestForDirection($requestId);
-        $this->requirePatientAuthority($actorId, (int) $initial->patient_profile_id);
+        $this->requireRequestRecipient($actorId, $initial);
         $patient = $this->profiles->patientSummary((int) $initial->patient_profile_id);
-        if ($patient === null || $patient->accountOwnerId === null) {
+        if ($patient === null) {
             throw new ModelNotFoundException;
         }
 
         $relationshipId = null;
         DB::transaction(function () use ($actorId, $requestId, $initial, $patient, $accept, &$relationshipId): void {
-            $statuses = $this->accounts->lockAccountStatuses([$actorId, (int) $patient->accountOwnerId, (int) $initial->inviter_user_id]);
+            $accountIds = [$actorId, (int) $initial->inviter_user_id];
+            if ($patient->accountOwnerId !== null) {
+                $accountIds[] = $patient->accountOwnerId;
+            }
+            $statuses = $this->accounts->lockAccountStatuses($accountIds);
             if (($statuses[$actorId] ?? null) !== 'active') {
                 throw new AuthorizationException('An active account is required.');
             }
-            if ($accept && (($statuses[(int) $patient->accountOwnerId] ?? null) !== 'active'
-                || ($statuses[(int) $initial->inviter_user_id] ?? null) !== 'active')) {
+            if ($accept && (($statuses[(int) $initial->inviter_user_id] ?? null) !== 'active'
+                || ($patient->accountOwnerId !== null && ($statuses[$patient->accountOwnerId] ?? null) !== 'active'))) {
                 throw new AuthorizationException('Both accounts must be active to accept this request.');
             }
-            if ($accept && ($this->profiles->eligibleCaregiverSummary((int) $initial->inviter_user_id) === null
-                || $this->profiles->eligiblePatientSummaryForAccount((int) $patient->accountOwnerId)?->patientProfileId !== (int) $initial->patient_profile_id)) {
+            if ($accept && $this->profiles->eligibleCaregiverSummary((int) $initial->inviter_user_id) === null) {
                 throw new AuthorizationException('Both profiles must remain eligible to accept this request.');
             }
-            $this->requirePatientAuthority($actorId, (int) $initial->patient_profile_id);
             $pair = $this->pairs->lockPair((int) $initial->patient_profile_id, (int) $initial->inviter_user_id);
             $request = $this->requestForDirection($requestId, true);
+            $this->requireRequestRecipient($actorId, $request);
             $this->requirePending($request);
+            if ($this->responsiblePatientForAccount($actorId)?->patientProfileId !== (int) $request->patient_profile_id) {
+                throw new ModelNotFoundException;
+            }
             $now = Carbon::now('UTC');
             if ($request->expires_at->gt($now)) {
                 $this->requirePairReservation($pair, $requestId);
@@ -192,20 +187,27 @@ final class CaregiverRequestManager
     public function cancelByPatientEmail(int $caregiverId, string $patientEmail): void
     {
         $this->requireEligibleCaregiver($caregiverId);
-        $patientId = $this->accounts->findActiveAccountIdByEmail($patientEmail);
-        if ($patientId === null || $patientId === $caregiverId) {
+        $lookupAccountId = $this->accounts->findActiveAccountIdByEmail($patientEmail);
+        $patient = $lookupAccountId === null ? null : $this->responsiblePatientForAccount($lookupAccountId);
+        $recipientId = $patient === null ? null : $this->responsibleRecipientForPatient($patient);
+        if ($patient === null || $recipientId === null || $recipientId === $caregiverId) {
             return;
         }
 
-        DB::transaction(function () use ($caregiverId, $patientId): void {
-            $statuses = $this->accounts->lockAccountStatuses([$caregiverId, $patientId]);
+        DB::transaction(function () use ($caregiverId, $recipientId, $patient): void {
+            $statuses = $this->accounts->lockAccountStatuses([$caregiverId, $recipientId]);
             if (($statuses[$caregiverId] ?? null) !== 'active'
                 || $this->profiles->eligibleCaregiverSummary($caregiverId) === null) {
                 throw new AuthorizationException('An active, completed Caregiver Profile is required.');
             }
+            if (($statuses[$recipientId] ?? null) !== 'active'
+                || $this->responsiblePatientForAccount($recipientId)?->patientProfileId !== $patient->patientProfileId) {
+                return;
+            }
 
             $request = CareInvitation::query()->where('request_direction', RequestDirection::CaregiverRequest->value)
-                ->where('inviter_user_id', $caregiverId)->where('invitee_user_id', $patientId)
+                ->where('inviter_user_id', $caregiverId)->where('invitee_user_id', $recipientId)
+                ->where('patient_profile_id', $patient->patientProfileId)
                 ->where('status', InvitationStatus::Pending->value)->orderByDesc('id')->lockForUpdate()->first();
             if ($request === null) {
                 return;
@@ -296,25 +298,50 @@ final class CaregiverRequestManager
         return $query->firstOrFail();
     }
 
-    private function requirePatientAuthority(int $actorId, int $patientProfileId): void
+    private function requireRequestRecipient(int $actorId, CareInvitation $request): void
     {
         $this->requireCurrentActiveActor($actorId);
-        $patient = $this->profiles->patientSummary($patientProfileId);
-        $actor = Auth::user();
-        if ($patient === null || ($patient->accountOwnerId !== $actorId
-            && (! $actor instanceof Authenticatable
-                || ! $this->representatives->allows($actor, $patientProfileId)))) {
+        if ((int) $request->invitee_user_id !== $actorId) {
             throw new ModelNotFoundException;
         }
     }
 
-    private function isRepresentative(int $actorId, int $patientProfileId): bool
+    private function responsiblePatientForAccount(int $accountId): ?PatientNetworkSummary
     {
-        $actor = Auth::user();
+        if ($accountId < 1) {
+            return null;
+        }
 
-        return $actor instanceof Authenticatable
-            && (int) $actor->getAuthIdentifier() === $actorId
-            && $this->representatives->allows($actor, $patientProfileId);
+        $patientsById = [];
+        foreach ($this->profiles->patientSummariesForAccount($accountId) as $patient) {
+            $patientsById[$patient->patientProfileId] = $patient;
+        }
+        foreach ($this->profiles->patientProfileIdsForRepresentative($accountId) as $patientProfileId) {
+            if (! isset($patientsById[$patientProfileId])) {
+                $patient = $this->profiles->patientSummary($patientProfileId);
+                if ($patient !== null) {
+                    $patientsById[$patientProfileId] = $patient;
+                }
+            }
+        }
+
+        $patients = array_values(array_filter(
+            $patientsById,
+            fn ($patient): bool => $patient->accountOwnerId === $accountId
+                || $this->profiles->currentAuthorizedRepresentativeAccountId($patient->patientProfileId) === $accountId,
+        ));
+
+        return count($patients) === 1 ? $patients[0] : null;
+    }
+
+    private function responsibleRecipientForPatient(PatientNetworkSummary $patient): ?int
+    {
+        $representativeId = $this->profiles->currentAuthorizedRepresentativeAccountId($patient->patientProfileId);
+        if ($representativeId !== null) {
+            return $representativeId;
+        }
+
+        return $patient->accountOwnerId;
     }
 
     private function requireEligibleCaregiver(int $caregiverId): void

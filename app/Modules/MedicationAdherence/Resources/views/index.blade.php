@@ -1,25 +1,27 @@
-<x-app-layout>
-    <x-slot name="header"><h1 class="text-xl font-semibold">Medication adherence</h1></x-slot>
-    <div class="mx-auto max-w-4xl space-y-4 p-6">
-        @foreach ($doses as $dose)
-            <section class="rounded border bg-white p-4">
-                <p class="font-semibold">{{ $dose->medication_name_snapshot ?? 'Medication details unavailable for this historical dose' }}</p>
-                @if ($dose->medication_strength_snapshot)<p>{{ $dose->medication_strength_snapshot }}</p>@endif
-                @if ($dose->dosage_value_snapshot !== null || $dose->dosage_unit_snapshot)<p>Dose: {{ $dose->dosage_value_snapshot ?? '—' }} {{ $dose->dosage_unit_snapshot }}</p>@endif
-                @if ($dose->route_snapshot)<p>Route: {{ $dose->route_snapshot }}</p>@endif
-                <p class="font-medium">{{ $dose->scheduled_at->setTimezone($dose->timezone)->format('Y-m-d H:i') }} {{ $dose->timezone }}</p>
-                <p>Status: {{ str_replace('_', ' ', strtolower($dose->status)) }}</p>
-                @if (in_array($dose->status, ['SCHEDULED', 'DUE', 'MISSED'], true))
-                    <form method="post" action="{{ route('medication-adherence.doses.action', [$patientProfile, $dose->id]) }}" class="mt-3 flex gap-2">
-                        @csrf
-                        <button class="rounded bg-emerald-700 px-3 py-2 text-white" name="action" value="TAKEN">Taken</button>
-                        @if ($dose->status !== 'MISSED')<button class="rounded bg-slate-700 px-3 py-2 text-white" name="action" value="SKIPPED">Skipped</button>@endif
-                        <input name="reason" maxlength="500" placeholder="Optional reason" class="rounded border px-2">
-                    </form>
+<x-layouts.dashboard title="الالتزام الدوائي" description="مواعيد الجرعات المسجلة وإجراءات توثيقها لهذا الملف." breadcrumb="مساحة المريض / الالتزام الدوائي">
+    <section class="medication-adherence" aria-labelledby="adherence-title">
+        <header class="medication-adherence-header"><div><p class="medication-adherence-eyebrow">متابعة الجرعات</p><h2 id="adherence-title">الالتزام الدوائي</h2><p>راجع مواعيد الجرعات وسجل الإجراء بعد تأكيده.</p></div></header>
+        @if (session('status'))<p class="medication-adherence-feedback" role="status">{{ session('status') === 'Action recorded.' ? 'تم تسجيل الإجراء.' : session('status') }}</p>@endif
+
+        @foreach ([
+            'today' => ['title' => 'جرعات اليوم', 'description' => 'الجرعات المتبقية من اليوم حسب وقت الجدول.', 'empty' => 'لا توجد جرعات مستحقة أو قادمة اليوم.', 'actions' => true],
+            'upcoming' => ['title' => 'الجرعات القادمة', 'description' => 'الجرعات المجدولة للأيام القادمة.', 'empty' => 'لا توجد جرعات مجدولة للأيام القادمة.', 'actions' => false],
+            'history' => ['title' => 'السجل السابق', 'description' => 'الجرعات التي مر وقتها المجدول والإجراءات المسجلة عليها.', 'empty' => 'لا توجد جرعات سابقة حتى الآن.', 'actions' => true],
+        ] as $section => $copy)
+            @php($doses = $sections[$section])
+            <section class="medication-adherence-section" aria-labelledby="adherence-{{ $section }}-title">
+                <header><h3 id="adherence-{{ $section }}-title">{{ $copy['title'] }}</h3><p>{{ $copy['description'] }}</p></header>
+                @if ($doses->isEmpty())
+                    <div class="medication-adherence-empty"><p>{{ $copy['empty'] }}</p></div>
+                @else
+                    <div class="medication-adherence-list">
+                        @foreach ($doses as $dose)
+                            @include('medication-adherence::partials.dose-card', ['dose' => $dose, 'patientProfile' => $patientProfile, 'allowActions' => $copy['actions']])
+                        @endforeach
+                    </div>
+                    <nav class="medication-adherence-pagination" aria-label="التنقل بين صفحات {{ $copy['title'] }}">{{ $doses->appends(request()->except($section.'_page'))->links() }}</nav>
                 @endif
-                <ol class="mt-3 list-inside list-disc text-sm">@foreach ($dose->events as $event)<li>{{ $event->event_type }} · {{ $event->recorded_at->setTimezone($dose->timezone)->format('Y-m-d H:i') }} {{ $dose->timezone }}</li>@endforeach</ol>
             </section>
         @endforeach
-        {{ $doses->links() }}
-    </div>
-</x-app-layout>
+    </section>
+</x-layouts.dashboard>

@@ -118,6 +118,37 @@ final class MySqlMedicationAdherenceIntegrationTest extends MySqlIntegrationTest
         }
     }
 
+    public function test_generation_respects_inclusive_earliest_treatment_and_schedule_end_dates(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-11-22 00:00:00', 'UTC'));
+        [$owner, $patient] = $this->boundedMedication('2026-11-22', '2026-11-24', '2026-11-26');
+
+        $created = app(DoseOccurrenceManager::class)->generate();
+
+        $this->assertSame(3, $created);
+        $this->assertSame(['2026-11-22', '2026-11-23', '2026-11-24'], DoseOccurrence::query()
+            ->where('patient_profile_id', $patient)->orderBy('scheduled_at')->get()
+            ->map(fn (DoseOccurrence $dose): string => $dose->scheduled_at->setTimezone('Asia/Riyadh')->toDateString())->all());
+    }
+
+    public function test_generation_uses_schedule_end_date_when_it_precedes_the_medication_end_date_and_null_ends_do_not_cap_the_window(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-11-22 00:00:00', 'UTC'));
+        [, $firstPatient] = $this->boundedMedication('2026-11-22', '2026-11-28', '2026-11-24');
+        [, $secondPatient] = $this->boundedMedication('2026-11-22', null, null);
+        [, $thirdPatient] = $this->boundedMedication('2026-11-22', null, '2026-11-24');
+
+        app(DoseOccurrenceManager::class)->generate();
+
+        $this->assertSame(['2026-11-22', '2026-11-23', '2026-11-24'], DoseOccurrence::query()
+            ->where('patient_profile_id', $firstPatient)->orderBy('scheduled_at')->get()
+            ->map(fn (DoseOccurrence $dose): string => $dose->scheduled_at->setTimezone('Asia/Riyadh')->toDateString())->all());
+        $this->assertSame(7, DoseOccurrence::query()->where('patient_profile_id', $secondPatient)->count());
+        $this->assertSame(['2026-11-22', '2026-11-23', '2026-11-24'], DoseOccurrence::query()
+            ->where('patient_profile_id', $thirdPatient)->orderBy('scheduled_at')->get()
+            ->map(fn (DoseOccurrence $dose): string => $dose->scheduled_at->setTimezone('Asia/Riyadh')->toDateString())->all());
+    }
+
     /** @return array{User, int, DoseReminder, DoseOccurrence} */
     private function dueReminder(): array
     {
@@ -160,6 +191,18 @@ final class MySqlMedicationAdherenceIntegrationTest extends MySqlIntegrationTest
         ]);
 
         return [$owner, (int) $patient->id, $reminder, $dose];
+    }
+
+    /** @return array{User, int} */
+    private function boundedMedication(string $startDate, ?string $medicationEndDate, ?string $scheduleEndDate): array
+    {
+        $owner = User::factory()->create();
+        $profile = PersonalProfile::query()->create(['user_id' => $owner->id, 'full_name' => 'Bounded Patient', 'date_of_birth' => '1950-01-01', 'gender' => 'female', 'profile_completion_status' => 'complete']);
+        $patient = PatientProfile::query()->create(['personal_profile_id' => $profile->id, 'patient_number' => 'BD'.Str::upper(Str::random(8)), 'created_by_user_id' => $owner->id]);
+        $medication = PatientMedication::query()->forceCreate(['patient_id' => $patient->id, 'medication_name' => 'Bounded medicine', 'strength' => null, 'dosage_value' => '1.0000', 'dosage_unit' => 'tablet', 'route' => 'oral', 'start_date' => $startDate, 'end_date' => $medicationEndDate, 'prescription_source' => 'physician', 'prescription_source_details' => null, 'instructions' => null, 'status' => 'ACTIVE', 'created_by' => $owner->id]);
+        MedicationSchedule::query()->forceCreate(['patient_medication_id' => $medication->id, 'frequency_type' => 'once_daily', 'frequency_interval' => null, 'scheduled_times' => ['20:22'], 'scheduled_days' => [], 'timezone' => 'Asia/Riyadh', 'effective_start_date' => $startDate, 'effective_end_date' => $scheduleEndDate]);
+
+        return [$owner, (int) $patient->id];
     }
 
     /** @return array{process: resource|false, pipes: array<int, resource>} */

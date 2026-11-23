@@ -47,6 +47,44 @@ final class CareRelationshipAccessChecker implements PatientDataAccessContract
         return $this->allowsCaregiverPermission($principal, $patientProfileId, $group);
     }
 
+    public function hasActiveRelationship(Authenticatable $principal, int $patientProfileId): bool
+    {
+        if ($patientProfileId < 1) {
+            return false;
+        }
+
+        try {
+            if (! $this->isCurrentActivePrincipal($principal)
+                || $this->profiles->eligibleCaregiverSummary((int) $principal->getAuthIdentifier()) === null) {
+                return false;
+            }
+
+            $patient = $this->profiles->patientSummary($patientProfileId);
+            if ($patient === null) {
+                return false;
+            }
+
+            if ($patient->accountOwnerId !== null) {
+                if (! $this->accountDirectory->isActiveAccountId($patient->accountOwnerId)) {
+                    return false;
+                }
+            } else {
+                $representativeId = $this->profiles->currentAuthorizedRepresentativeAccountId($patientProfileId);
+                if ($representativeId === null || $representativeId < 1
+                    || ! $this->accountDirectory->isActiveAccountId($representativeId)) {
+                    return false;
+                }
+            }
+
+            return CareRelationship::query()->where('patient_profile_id', $patientProfileId)
+                ->where('caregiver_user_id', $principal->getAuthIdentifier())
+                ->where('status', CareRelationshipStatus::Active->value)
+                ->exists();
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     public function allowsCaregiverPermission(
         Authenticatable $principal,
         int $patientProfileId,

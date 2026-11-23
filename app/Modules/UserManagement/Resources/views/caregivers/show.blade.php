@@ -1,37 +1,14 @@
-<x-shared::layouts.guest title="Caregiver Profile">
-    <div class="mx-auto max-w-2xl space-y-6">
-        <header>
-            <h1 class="text-2xl font-semibold">Caregiver Profile</h1>
-            <p class="mt-2 text-sm text-slate-600">This profile does not create a relationship with a patient or grant access to patient information.</p>
-        </header>
-
-        @if (session('status'))
-            <x-shared::components.alert type="success">{{ session('status') }}</x-shared::components.alert>
-        @endif
-        @if ($errors->any())
-            <x-shared::components.alert type="error">{{ $errors->first() }}</x-shared::components.alert>
-        @endif
-
+<x-layouts.dashboard title="ملف مقدم الرعاية" description="إدارة ملفك كمقدم رعاية ضمن شبكة SANAD AI." breadcrumb="الملف الشخصي">
+    <section dir="rtl" class="account-profile-page caregiver-profile-page" aria-labelledby="caregiver-profile-heading">
+        <header class="account-profile-header"><div class="account-profile-avatar" aria-hidden="true">♡</div><div><p class="account-profile-eyebrow">شبكة الرعاية</p><h1 id="caregiver-profile-heading">ملف مقدم الرعاية</h1><p>يساعدك هذا الملف على استخدام أدوات الرعاية المتاحة لك.</p></div></header>
+        @if (session('status'))<div class="account-profile-alert is-success" role="status">{{ session('status') }}</div>@endif
+        @if ($errors->any())<div class="account-profile-alert is-error" role="alert">{{ $errors->first() }}</div>@endif
         @if ($caregiverProfile)
-            <section class="rounded-lg border border-slate-200 bg-white p-5">
-                <h2 class="font-medium">Your Caregiver Profile is set up</h2>
-                <p class="mt-2 text-sm text-slate-600">Created {{ $caregiverProfile->created_at?->toDateString() }}.</p>
-                <a class="mt-3 inline-block text-indigo-700 underline" href="{{ route('care-network.invitations.incoming') }}">عرض دعوات الرعاية الواردة</a>
-                <a class="mt-3 inline-block text-indigo-700 underline" href="{{ route('care-network.requests.create') }}">طلب الارتباط بمريض</a>
-                <a class="mt-3 inline-block text-indigo-700 underline" href="{{ route('care-network.relationships.index') }}">علاقات الرعاية</a>
-            </section>
+            <section class="account-profile-card caregiver-profile-card"><div class="caregiver-profile-icon" aria-hidden="true">✓</div><p class="account-profile-eyebrow">الحالة</p><h2>ملف مقدم الرعاية جاهز</h2><p class="account-profile-help">تم إنشاء الملف في {{ $caregiverProfile->created_at?->toDateString() }}.</p><div class="caregiver-profile-actions"><a class="account-profile-link" href="{{ route('care-network.invitations.incoming') }}">دعوات الرعاية الواردة</a><a class="account-profile-link" href="{{ route('care-network.requests.create') }}">طلب الارتباط بمريض</a><a class="account-profile-link" href="{{ route('care-network.relationships.index') }}">علاقات الرعاية</a></div></section>
         @elseif ($canCreate)
-            <section class="rounded-lg border border-slate-200 bg-white p-5">
-                <p class="text-sm text-slate-700">Create your Caregiver Profile when you are ready. This action does not create a Patient Profile.</p>
-                <form method="POST" action="{{ route('usermanagement.caregiver-profile.store') }}" class="mt-4">
-                    @csrf
-                    <button class="rounded-md bg-indigo-700 px-4 py-2 text-white">Create Caregiver Profile</button>
-                </form>
-            </section>
+            <section class="account-profile-card caregiver-profile-card"><div class="caregiver-profile-icon" aria-hidden="true">+</div><h2>أنشئ ملف مقدم الرعاية</h2><p class="account-profile-help">إنشاء هذا الملف لا ينشئ ملفًا لمريض ولا يفعّل علاقة رعاية أو يمنح وصولًا تلقائيًا إلى معلومات المرضى.</p><form method="POST" action="{{ route('usermanagement.caregiver-profile.store') }}">@csrf<button class="account-profile-primary" type="submit">إنشاء ملف مقدم الرعاية</button></form></section>
         @else
-            <section class="rounded-lg border border-slate-200 bg-white p-5">
-                <p class="text-sm text-slate-700">A Caregiver Profile is available only to users who selected Caregiver during initial profile completion.</p>
-            </section>
+            <section class="account-profile-card caregiver-profile-card"><h2>ملف مقدم الرعاية غير متاح</h2><p class="account-profile-help">يتاح هذا الملف للحسابات التي اختارت دور مقدم الرعاية أثناء استكمال الملف الأولي.</p></section>
         @endif
-    </div>
-</x-shared::layouts.guest>
+    </section>
+</x-layouts.dashboard>

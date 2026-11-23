@@ -12,9 +12,14 @@ final class DoseOccurrenceController extends Controller
 {
     public function index(Request $request, int $patientProfile, DoseOccurrenceManager $manager)
     {
-        $doses = $manager->list($request->user(), $patientProfile, (int) $request->query('per_page', 20));
+        $perPage = (int) $request->query('per_page', 20);
+        if ($request->expectsJson()) {
+            return DoseOccurrenceResource::collection($manager->list($request->user(), $patientProfile, $perPage));
+        }
 
-        return $request->expectsJson() ? DoseOccurrenceResource::collection($doses) : view('medication-adherence::index', compact('doses', 'patientProfile'));
+        $sections = $manager->listSections($request->user(), $patientProfile, $perPage);
+
+        return view('medication-adherence::index', compact('sections', 'patientProfile'));
     }
 
     public function act(Request $request, int $patientProfile, int $dose, DoseOccurrenceManager $manager)

@@ -1,3 +1,11 @@
-<x-shared::layouts.guest title="Confirm email">
-    <div class="space-y-5"><h1 class="text-2xl font-semibold">Confirm your email</h1><p class="text-sm text-slate-700">Continue to confirm that you opened this link and set your password.</p><form method="POST" action="{{ route('identity.verification.confirm', ['token' => $token]) }}">@csrf<button class="w-full rounded-md bg-indigo-700 px-4 py-2 font-medium text-white">Confirm email</button></form></div>
-</x-shared::layouts.guest>
+@extends('identity::layouts.auth')
+
+@section('title', 'تأكيد البريد الإلكتروني')
+@section('eyebrow', 'تأكيد آمن')
+@section('content')
+    <div class="auth-heading"><span class="auth-state-icon" aria-hidden="true">✓</span><span class="auth-kicker">بريدك الإلكتروني جاهز للتأكيد</span><h1>أكد بريدك الإلكتروني</h1><p>تابع لتأكيد أنك فتحت رابط التحقق، ثم انتقل إلى إعداد كلمة المرور.</p></div>
+    <form class="auth-form" method="POST" action="{{ route('identity.verification.confirm', ['token' => $token]) }}">
+        @csrf
+        <button class="auth-primary-button" type="submit">تأكيد البريد والمتابعة</button>
+    </form>
+@endsection

@@ -1,25 +1,24 @@
-<x-shared::layouts.guest title="دعوات الرعاية الواردة">
-    <div dir="rtl" class="space-y-6">
-        @if (session('status')) <x-shared::components.alert type="success">{{ session('status') }}</x-shared::components.alert> @endif
-        @if ($errors->any()) <x-shared::components.alert type="error">{{ $errors->first() }}</x-shared::components.alert> @endif
-        <header class="rounded-lg border border-slate-200 bg-white p-5"><h1 class="text-2xl font-semibold">دعوات الرعاية الواردة</h1><p class="mt-2 text-sm text-slate-600">راجع الصلاحيات المطلوبة قبل اتخاذ القرار. الدعوة وحدها لا تتيح الاطلاع على البيانات الصحية.</p></header>
-        <section class="space-y-4">
+<x-layouts.dashboard title="دعوات الرعاية الواردة" description="راجع الصلاحيات المطلوبة قبل اتخاذ القرار؛ الدعوة وحدها لا تتيح الاطلاع على البيانات الصحية." breadcrumb="شبكة الرعاية الأسرية">
+    <section class="care-network" aria-label="قائمة دعوات الرعاية الواردة">
+        @if (session('status'))<div class="care-network-alert care-network-alert--success" role="status">{{ session('status') }}</div>@endif
+        @if ($errors->any())<div class="care-network-alert care-network-alert--error" role="alert">{{ $errors->first() }}</div>@endif
+        <div class="care-network-list">
             @forelse ($items as $row)
                 @php($invitation = $row['invitation'])
-                <article class="space-y-3 rounded-lg border border-slate-200 bg-white p-5">
-                    <div class="flex flex-wrap justify-between gap-2"><h2 class="font-semibold">المريض: {{ $row['patient_name'] }}</h2><span class="rounded-full bg-slate-100 px-3 py-1 text-sm">{{ $statusLabels[$invitation->status] ?? $invitation->status }}</span></div>
-                    <p class="text-sm text-slate-700">أُرسلت: {{ $invitation->created_at?->timezone(config('app.timezone', 'UTC'))->format('Y-m-d H:i') }} · تنتهي: {{ $invitation->expires_at?->timezone(config('app.timezone', 'UTC'))->format('Y-m-d H:i') }}</p>
-                    <div><h3 class="text-sm font-medium">الصلاحيات المطلوبة</h3><ul class="mt-1 list-inside list-disc text-sm">@foreach ($invitation->permissionGroups as $group)<li>{{ $permissionLabels[$group->permission_group] ?? 'صلاحية غير معروفة' }}</li>@endforeach</ul></div>
+                <article class="care-network-card">
+                    <header class="care-network-card-header"><div><p class="care-network-card-kicker">دعوة مرتبطة بالمريض</p><h2>{{ $row['patient_name'] }}</h2></div><span class="care-network-status care-network-status--{{ strtolower($invitation->status) }}">الحالة: {{ $statusLabels[$invitation->status] ?? $invitation->status }}</span></header>
+                    <dl class="care-network-details"><div><dt>أُرسلت</dt><dd>{{ $invitation->created_at?->timezone(config('app.timezone', 'UTC'))->format('Y-m-d H:i') }}</dd></div><div><dt>تنتهي</dt><dd>{{ $invitation->expires_at?->timezone(config('app.timezone', 'UTC'))->format('Y-m-d H:i') }}</dd></div></dl>
+                    <section class="care-network-permissions" aria-label="الصلاحيات المطلوبة"><h3>الصلاحيات المطلوبة</h3><ul>@foreach ($invitation->permissionGroups as $group)<li>{{ $permissionLabels[$group->permission_group] ?? 'صلاحية غير معروفة' }}</li>@endforeach</ul><p class="care-network-consent-note">قبول الدعوة يفعّل علاقة الرعاية بالصلاحيات المذكورة أعلاه فقط. لا تمنح الدعوة بحد ذاتها وصولًا إلى البيانات الصحية.</p></section>
                     @if ($invitation->status === 'PENDING' && $invitation->expires_at->isFuture())
-                        <div class="flex flex-wrap items-end gap-3 border-t border-slate-100 pt-3">
-                            <form method="POST" action="{{ route('care-network.invitations.accept', ['invitation' => $invitation->id]) }}">@csrf<button class="rounded-md bg-indigo-700 px-4 py-2 text-white">قبول الدعوة</button></form>
-                            <form method="POST" action="{{ route('care-network.invitations.reject', ['invitation' => $invitation->id]) }}" class="flex flex-wrap items-end gap-2">@csrf<div><label for="reason-{{ $invitation->id }}" class="block text-sm">سبب الرفض (اختياري)</label><input id="reason-{{ $invitation->id }}" name="reason" maxlength="500" class="rounded-md border border-slate-300 px-3 py-2"></div><button class="rounded-md border border-slate-300 px-4 py-2">رفض</button></form>
+                        <div class="care-network-card-actions">
+                            <form method="POST" action="{{ route('care-network.invitations.accept', ['invitation' => $invitation->id]) }}">@csrf<button class="care-network-primary-button" type="submit">قبول الدعوة</button></form>
+                            <form method="POST" action="{{ route('care-network.invitations.reject', ['invitation' => $invitation->id]) }}" class="care-network-reject-form">@csrf<div class="care-network-field"><label for="care-network-rejection-reason-{{ $invitation->id }}">سبب الرفض <span>اختياري</span></label><input id="care-network-rejection-reason-{{ $invitation->id }}" name="reason" maxlength="500"></div><button class="care-network-secondary-button" type="submit">رفض الدعوة</button></form>
                         </div>
                     @endif
                 </article>
             @empty
-                <p class="rounded-lg border border-slate-200 bg-white p-5 text-slate-600">لا توجد دعوات واردة.</p>
+                <div class="care-network-empty" role="status"><span aria-hidden="true">✉</span><div><h2>لا توجد دعوات واردة</h2><p>ستظهر هنا دعوات الرعاية التي تنتظر مراجعتك.</p></div></div>
             @endforelse
-        </section>
-    </div>
-</x-shared::layouts.guest>
+        </div>
+    </section>
+</x-layouts.dashboard>

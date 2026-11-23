@@ -48,5 +48,9 @@ return [
         'four_times_daily' => 'Four times daily', 'every_n_hours' => 'Every N hours',
         'selected_days' => 'Selected days', 'custom_times' => 'Custom times',
     ],
+    'weekday_options' => ['mon' => 'Monday', 'tue' => 'Tuesday', 'wed' => 'Wednesday', 'thu' => 'Thursday', 'fri' => 'Friday', 'sat' => 'Saturday', 'sun' => 'Sunday'],
     'status_options' => ['ACTIVE' => 'Active', 'COMPLETED' => 'Completed', 'DISCONTINUED' => 'Discontinued', 'ON_HOLD' => 'On hold'],
+    'lifecycle_actions' => ['complete' => 'Complete treatment', 'discontinue' => 'Discontinue treatment', 'hold' => 'Put treatment on hold', 'resume' => 'Resume treatment'],
+    'timezone_options' => ['Asia/Riyadh' => 'Riyadh time'],
+    'unknown_value' => 'Unknown',
 ];

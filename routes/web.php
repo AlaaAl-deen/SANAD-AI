@@ -12,6 +12,9 @@ use App\Modules\UserManagement\Http\Controllers\AdministrativeProfileController;
 use App\Modules\UserManagement\Http\Controllers\CaregiverProfileController;
 use App\Modules\UserManagement\Http\Controllers\PatientProfileController;
 use App\Modules\UserManagement\Http\Controllers\PersonalProfileController;
+use App\Application\PatientDirectory\PatientDirectoryController;
+use App\Application\CareNetwork\CareNetworkDashboardController;
+use App\Application\PatientWorkspace\PatientWorkspaceController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -50,11 +53,12 @@ Route::middleware(['auth', 'account.active', 'profile.complete'])->group(functio
     Route::put('/profile/phones/{phoneNumber}', [PersonalProfileController::class, 'updatePhone'])->whereNumber('phoneNumber')->name('usermanagement.profile.phones.update');
     Route::delete('/profile/phones/{phoneNumber}', [PersonalProfileController::class, 'deletePhone'])->whereNumber('phoneNumber')->name('usermanagement.profile.phones.destroy');
 
-    Route::get('/patients', [PatientProfileController::class, 'index'])->middleware('throttle:patient-lookup')->name('usermanagement.patients.index');
+    Route::get('/patients', [PatientDirectoryController::class, 'index'])->middleware('throttle:patient-lookup')->name('usermanagement.patients.index');
     Route::get('/patients/create', [PatientProfileController::class, 'createSelf'])->name('usermanagement.patients.create-self');
     Route::post('/patients', [PatientProfileController::class, 'storeSelf'])->name('usermanagement.patients.store-self');
     Route::get('/patients/others/create', [PatientProfileController::class, 'createOther'])->name('usermanagement.patients.create-other');
     Route::post('/patients/others', [PatientProfileController::class, 'storeOther'])->name('usermanagement.patients.store-other');
+    Route::get('/patients/{patientProfile}/workspace', [PatientWorkspaceController::class, 'show'])->whereNumber('patientProfile')->middleware('throttle:patient-lookup')->name('patient-workspace.show');
     Route::get('/patients/{patientProfile}', [PatientProfileController::class, 'show'])->whereNumber('patientProfile')->middleware('throttle:patient-lookup')->name('usermanagement.patients.show');
     Route::put('/patients/{patientProfile}', [PatientProfileController::class, 'update'])->whereNumber('patientProfile')->name('usermanagement.patients.update');
 
@@ -64,7 +68,7 @@ Route::middleware(['auth', 'account.active', 'profile.complete'])->group(functio
     Route::get('/care-network/invitations', [CareInvitationController::class, 'incoming'])->middleware('throttle:patient-lookup')->name('care-network.invitations.incoming');
     Route::get('/care-network/relationships', [CareRelationshipController::class, 'index'])->middleware('throttle:patient-lookup')->name('care-network.relationships.index');
     Route::post('/care-network/relationships/{relationship}/terminate', [CareRelationshipController::class, 'terminate'])->whereNumber('relationship')->middleware('throttle:care-network-write')->name('care-network.relationships.terminate');
-    Route::get('/care-network/patients', [CareInvitationController::class, 'patients'])->middleware('throttle:patient-lookup')->name('care-network.patients.index');
+    Route::get('/care-network/patients', [CareNetworkDashboardController::class, 'index'])->middleware('throttle:patient-lookup')->name('care-network.patients.index');
     Route::get('/care-network/patients/{patientProfile}/invitations', [CareInvitationController::class, 'outgoing'])->whereNumber('patientProfile')->middleware('throttle:patient-lookup')->name('care-network.invitations.outgoing');
     Route::get('/care-network/patients/{patientProfile}/invitations/create', [CareInvitationController::class, 'create'])->whereNumber('patientProfile')->middleware('throttle:patient-lookup')->name('care-network.invitations.create');
     Route::post('/care-network/patients/{patientProfile}/invitations/preview', [CareInvitationController::class, 'preview'])->whereNumber('patientProfile')->middleware('throttle:care-network-create')->name('care-network.invitations.preview');

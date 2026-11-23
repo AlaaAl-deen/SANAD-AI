@@ -1,33 +1,63 @@
-<x-shared::layouts.guest :title="__('medication-management::medications.title')">
-    <main class="space-y-6">
-        <header class="flex flex-wrap items-center justify-between gap-3">
-            <div><h1 class="text-2xl font-semibold">{{ $history ? __('medication-management::medications.previous') : __('medication-management::medications.current') }}</h1><p class="text-sm text-slate-600">{{ __('medication-management::medications.record_notice') }}</p></div>
-            <nav class="flex gap-3">
-                <a class="text-indigo-700 underline" href="{{ route('medication-management.index', ['patientProfile' => $patientProfile]) }}">{{ __('medication-management::medications.current') }}</a>
-                <a class="text-indigo-700 underline" href="{{ route('medication-management.index', ['patientProfile' => $patientProfile, 'history' => 1]) }}">{{ __('medication-management::medications.previous') }}</a>
-                @if ($canManage && ! $history)<a class="rounded-md bg-indigo-700 px-3 py-2 text-white" href="{{ route('medication-management.create', $patientProfile) }}">{{ __('medication-management::medications.add') }}</a>@endif
-            </nav>
-        </header>
+<x-layouts.dashboard
+    title="إدارة الأدوية"
+    description="عرض الوصفات الدوائية المسجلة لهذا الملف ومتابعة خططها المعتمدة."
+    breadcrumb="مساحة المريض / إدارة الأدوية"
+>
+    @if ($canManage && ! $history)
+        <x-slot:actions>
+            <a class="button button-primary" href="{{ route('medication-management.create', $patientProfile) }}">تسجيل وصفة دوائية</a>
+        </x-slot:actions>
+    @endif
 
-        @if (session('status'))<x-shared::components.alert type="success">{{ session('status') }}</x-shared::components.alert>@endif
-        <section class="space-y-3">
+    <section class="medication-management" aria-labelledby="medication-management-tabs-title">
+        @if (session('status'))
+            <p class="medication-management-status" role="status">{{ session('status') }}</p>
+        @endif
+
+        <p class="medication-management-notice">سجّل وصفة دوائية موجودة فقط. لا يصف النظام الأدوية ولا يوصي بالجرعات.</p>
+
+        <nav class="medication-management-tabs" aria-labelledby="medication-management-tabs-title">
+            <h2 id="medication-management-tabs-title" class="sr-only">عرض سجلات الأدوية</h2>
+            <a href="{{ route('medication-management.index', ['patientProfile' => $patientProfile]) }}" @if (! $history) aria-current="page" @endif>الأدوية الحالية</a>
+            <a href="{{ route('medication-management.index', ['patientProfile' => $patientProfile, 'history' => 1]) }}" @if ($history) aria-current="page" @endif>الأدوية السابقة</a>
+        </nav>
+
+        <section class="medication-management-list" aria-label="{{ $history ? 'الأدوية السابقة' : 'الأدوية الحالية' }}">
             @forelse ($medications as $medication)
-                <article class="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-                    <div class="flex flex-wrap items-start justify-between gap-3">
-                        <div class="space-y-1">
-                            <h2 class="text-lg font-semibold"><a class="text-indigo-700 underline" href="{{ route('medication-management.show', [$patientProfile, $medication->id]) }}">{{ $medication->medication_name }}</a></h2>
-                            <p>{{ $medication->strength ?: '—' }} · {{ $medication->dosage_value }} {{ $medication->dosage_unit }} · {{ __('medication-management::medications.route_options.'.$medication->route) }}</p>
-                            <p class="text-sm text-slate-600">{{ __('medication-management::medications.frequency_options.'.$medication->schedule->frequency_type) }} · {{ implode(', ', $medication->schedule->scheduled_times) }} · {{ $medication->schedule->timezone }}</p>
-                            <p class="text-sm text-slate-600">{{ $medication->start_date->toDateString() }} – {{ $medication->end_date?->toDateString() ?? '—' }} · {{ __('medication-management::medications.status_options.'.$medication->status) }}</p>
-                            <p class="text-sm text-slate-600">{{ __('medication-management::medications.prescription_source') }}: {{ __('medication-management::medications.source_options.'.$medication->prescription_source) }} {{ $medication->prescription_source_details }}</p>
+                <article class="medication-management-card">
+                    <div class="medication-management-card-header">
+                        <div>
+                            <p class="medication-management-card-kicker">{{ $history ? 'سجل علاجي سابق' : 'وصفة مسجلة' }}</p>
+                            <h2><a href="{{ route('medication-management.show', [$patientProfile, $medication->id]) }}">{{ $medication->medication_name }}</a></h2>
                         </div>
-                        @if ($canManage)<a class="text-indigo-700 underline" href="{{ route('medication-management.history', [$patientProfile, $medication->id]) }}">{{ __('medication-management::medications.changes') }}</a>@endif
+                        <span class="medication-management-status-badge medication-management-status-badge--{{ strtolower($medication->status) }}">{{ __('medication-management::medications.status_options.'.$medication->status) }}</span>
+                    </div>
+
+                    <dl class="medication-management-card-details">
+                        <div><dt>الجرعة الموصوفة</dt><dd><bdi>{{ $medication->dosage_value }} {{ $medication->dosage_unit }}</bdi>@if ($medication->strength) · {{ $medication->strength }}@endif</dd></div>
+                        <div><dt>طريقة الإعطاء</dt><dd>{{ __('medication-management::medications.route_options.'.$medication->route) }}</dd></div>
+                        <div><dt>الجدول</dt><dd>{{ __('medication-management::medications.frequency_options.'.$medication->schedule->frequency_type) }} · <bdi>{{ implode('، ', $medication->schedule->scheduled_times) }}</bdi></dd></div>
+                        <div><dt>فترة العلاج</dt><dd><bdi>{{ $medication->start_date->toDateString() }}</bdi> — <bdi>{{ $medication->end_date?->toDateString() ?? '—' }}</bdi></dd></div>
+                    </dl>
+
+                    <div class="medication-management-card-actions">
+                        <a href="{{ route('medication-management.show', [$patientProfile, $medication->id]) }}">عرض التفاصيل <span aria-hidden="true">‹</span></a>
+                        @if ($canManage)
+                            <a href="{{ route('medication-management.history', [$patientProfile, $medication->id]) }}">سجل التغييرات</a>
+                        @endif
                     </div>
                 </article>
             @empty
-                <p class="rounded-lg border border-slate-200 bg-white p-5 text-slate-600">{{ __('medication-management::medications.no_records') }}</p>
+                <div class="medication-management-empty">
+                    <span aria-hidden="true">◈</span>
+                    <div>
+                        <h2>{{ $history ? 'لا توجد أدوية سابقة مسجلة' : 'لا توجد وصفات دوائية حالية' }}</h2>
+                        <p>{{ $canManage && ! $history ? 'يمكنك تسجيل وصفة دوائية موجودة عند توفرها.' : 'ستظهر السجلات المتاحة لهذا الملف هنا.' }}</p>
+                    </div>
+                </div>
             @endforelse
         </section>
-        {{ $medications->links() }}
-    </main>
-</x-shared::layouts.guest>
+
+        <div class="medication-management-pagination">{{ $medications->links() }}</div>
+    </section>
+</x-layouts.dashboard>

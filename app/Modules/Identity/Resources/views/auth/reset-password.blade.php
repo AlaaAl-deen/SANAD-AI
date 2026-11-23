@@ -1,11 +1,14 @@
-<x-shared::layouts.guest title="Choose new password">
-    <div class="space-y-6"><h1 class="text-2xl font-semibold">Choose a new password</h1>
-        @if ($errors->any()) <x-shared::components.alert type="error">{{ $errors->first() }}</x-shared::components.alert> @endif
-        <form method="POST" action="{{ route('identity.password.update', ['token' => $token]) }}" class="space-y-4">@csrf
-            <x-shared::components.form-input name="email" label="Email" type="email" autocomplete="email" required />
-            <x-shared::components.form-input name="password" label="New password" type="password" autocomplete="new-password" required />
-            <x-shared::components.form-input name="password_confirmation" label="Confirm password" type="password" autocomplete="new-password" required />
-            <button class="w-full rounded-md bg-indigo-700 px-4 py-2 font-medium text-white">Reset password</button>
-        </form>
-    </div>
-</x-shared::layouts.guest>
+@extends('identity::layouts.auth')
+
+@section('title', 'اختيار كلمة مرور جديدة')
+@section('eyebrow', 'استعادة آمنة')
+@section('content')
+    <div class="auth-heading"><span class="auth-kicker">أعد تعيين كلمة المرور</span><h1>اختر كلمة مرور جديدة</h1><p>أدخل بريد الحساب وكلمة المرور الجديدة لتأكيد طلب الاستعادة.</p></div>
+    @if ($errors->any())<div class="auth-alert auth-alert--error" role="alert">{{ $errors->first() }}</div>@endif
+    <form class="auth-form" method="POST" action="{{ route('identity.password.update', ['token' => $token]) }}">@csrf
+        <div class="auth-field"><label for="reset-email">البريد الإلكتروني</label><input id="reset-email" name="email" type="email" autocomplete="email" required value="{{ old('email') }}" @error('email') aria-invalid="true" aria-describedby="reset-email-error" @enderror>@error('email')<p class="auth-field-error" id="reset-email-error">{{ $message }}</p>@enderror</div>
+        <div class="auth-field"><label for="reset-password">كلمة المرور الجديدة</label><input id="reset-password" name="password" type="password" autocomplete="new-password" required @error('password') aria-invalid="true" aria-describedby="reset-password-error" @enderror>@error('password')<p class="auth-field-error" id="reset-password-error">{{ $message }}</p>@enderror</div>
+        <div class="auth-field"><label for="reset-password-confirmation">تأكيد كلمة المرور</label><input id="reset-password-confirmation" name="password_confirmation" type="password" autocomplete="new-password" required @error('password_confirmation') aria-invalid="true" aria-describedby="reset-password-confirmation-error" @enderror>@error('password_confirmation')<p class="auth-field-error" id="reset-password-confirmation-error">{{ $message }}</p>@enderror</div>
+        <button class="auth-primary-button" type="submit">إعادة تعيين كلمة المرور</button>
+    </form>
+@endsection

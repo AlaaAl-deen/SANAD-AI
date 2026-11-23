@@ -1,18 +1,19 @@
-<x-shared::layouts.guest :title="__('medication-management::medications.changes')">
-    <main class="space-y-5">
-        <a class="text-indigo-700 underline" href="{{ route('medication-management.show', [$patientProfile, $medication]) }}">{{ __('medication-management::medications.back') }}</a>
-        <h1 class="text-2xl font-semibold">{{ __('medication-management::medications.changes') }}</h1>
-        <ol class="space-y-3">
+@php($changeLabels = ['created' => 'تم التسجيل', 'updated' => 'تم التحديث', 'schedule_updated' => 'تم تحديث الجدول', 'completed' => 'تم الإكمال', 'discontinued' => 'تم الإيقاف', 'on_hold' => 'تم التعليق', 'resumed' => 'تم الاستئناف'])
+
+<x-layouts.dashboard title="سجل تغييرات الدواء" description="سجل محفوظ للتعديلات التي تمت على هذه الوصفة." breadcrumb="مساحة المريض / إدارة الأدوية / سجل التغييرات">
+    <x-slot:actions><a class="button button-secondary" href="{{ route('medication-management.show', [$patientProfile, $medication]) }}">العودة إلى تفاصيل الدواء</a></x-slot:actions>
+    <section class="medication-management medication-management-history" aria-label="سجل تغييرات الدواء">
+        <ol class="medication-management-change-list">
             @forelse ($changes as $change)
-                <li class="rounded-lg border border-slate-200 bg-white p-4">
-                    <p class="font-medium">{{ $change->change_type }} · {{ $change->created_at }} · {{ __('medication-management::medications.created_by') }} {{ $change->actor_user_id }}</p>
-                    @if ($change->reason)<p>{{ __('medication-management::medications.reason') }}: {{ $change->reason }}</p>@endif
-                    <div class="mt-2 grid gap-3 md:grid-cols-2"><div><h2 class="font-medium">{{ __('medication-management::medications.previous') }}</h2><pre class="overflow-auto rounded bg-slate-50 p-3 text-xs">{{ json_encode($change->previous_values, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre></div><div><h2 class="font-medium">{{ __('medication-management::medications.updated') }}</h2><pre class="overflow-auto rounded bg-slate-50 p-3 text-xs">{{ json_encode($change->new_values, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre></div></div>
+                <li class="medication-management-change-card">
+                    <header><div><h2>{{ $changeLabels[$change->change_type] ?? $change->change_type }}</h2><p>وقت التغيير: <bdi>{{ $change->created_at }}</bdi></p></div><span>سجله المستخدم <bdi>{{ $change->actor_user_id }}</bdi></span></header>
+                    @if ($change->reason)<p class="medication-management-change-reason">سبب التغيير: {{ $change->reason }}</p>@endif
+                    <div class="medication-management-change-values"><section><h3>القيم السابقة</h3><pre>{{ json_encode($change->previous_values, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre></section><section><h3>القيم بعد التعديل</h3><pre>{{ json_encode($change->new_values, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) }}</pre></section></div>
                 </li>
             @empty
-                <li class="rounded-lg border bg-white p-4">{{ __('medication-management::medications.no_records') }}</li>
+                <li class="medication-management-empty"><span aria-hidden="true">◈</span><div><h2>لا توجد تغييرات مسجلة</h2><p>سيظهر سجل التعديلات لهذا الدواء هنا عند توفره.</p></div></li>
             @endforelse
         </ol>
-        {{ $changes->links() }}
-    </main>
-</x-shared::layouts.guest>
+        <div class="medication-management-pagination">{{ $changes->links() }}</div>
+    </section>
+</x-layouts.dashboard>

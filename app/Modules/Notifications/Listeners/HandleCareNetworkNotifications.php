@@ -9,6 +9,8 @@ use App\Modules\CareNetwork\Events\CareInvitationResponded;
 use App\Modules\CareNetwork\Events\CareRelationshipTerminated;
 use App\Modules\Notifications\Application\InAppNotificationWriter;
 use App\Modules\Notifications\Domain\InAppNotificationType;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 final class HandleCareNetworkNotifications
 {
@@ -25,11 +27,7 @@ final class HandleCareNetworkNotifications
             return;
         }
 
-        $this->notifications->write(
-            $event->recipientAccountId,
-            $type,
-            "{$type->value}:{$event->invitationId}:created",
-        );
+        $this->writeSafely($event->recipientAccountId, $type, "{$type->value}:{$event->invitationId}:created");
     }
 
     public function invitationResponded(CareInvitationResponded $event): void
@@ -45,22 +43,32 @@ final class HandleCareNetworkNotifications
             return;
         }
 
-        $this->notifications->write(
-            $event->recipientAccountId,
-            $type,
-            "{$type->value}:{$event->invitationId}:{$event->status}",
-        );
+        $this->writeSafely($event->recipientAccountId, $type, "{$type->value}:{$event->invitationId}:{$event->status}");
     }
 
     public function relationshipTerminated(CareRelationshipTerminated $event): void
     {
         $patientSideRecipient = $event->patientAccountId ?? $event->currentRepresentativeAccountId;
         foreach (array_unique(array_filter([$patientSideRecipient, $event->caregiverAccountId], static fn (?int $id): bool => $id !== null)) as $recipientId) {
-            $this->notifications->write(
+            $this->writeSafely(
                 $recipientId,
                 InAppNotificationType::RelationshipTerminated,
                 "care.relationship.terminated:{$event->relationshipId}",
             );
+        }
+    }
+
+    private function writeSafely(int $recipientAccountId, InAppNotificationType $type, string $eventKey): void
+    {
+        try {
+            $this->notifications->write($recipientAccountId, $type, $eventKey);
+        } catch (Throwable $exception) {
+            Log::channel(config('audit.operations_channel', 'operations'))->error('notification.in_app.failed', [
+                'recipient_account_id' => $recipientAccountId,
+                'type' => $type->value,
+                'event_key' => $eventKey,
+                'exception_class' => $exception::class,
+            ]);
         }
     }
 }

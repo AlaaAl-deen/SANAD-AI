@@ -4,16 +4,19 @@ namespace Tests\Feature\CareNetwork;
 
 use App\Models\User;
 use App\Modules\CareNetwork\Domain\InvitationStatus;
+use App\Modules\CareNetwork\Domain\CareRelationshipStatus;
 use App\Modules\CareNetwork\Domain\RequestDirection;
 use App\Modules\CareNetwork\Models\CareConnectionPair;
 use App\Modules\CareNetwork\Models\CareInvitation;
 use App\Modules\CareNetwork\Models\CareRelationship;
 use App\Modules\CareNetwork\Models\CareRelationshipPermission;
 use App\Modules\UserManagement\Application\CaregiverProfileManager;
+use App\Modules\UserManagement\Application\PatientProfileManager;
 use App\Modules\UserManagement\Contracts\InitialRoleSelectionContract;
 use App\Modules\UserManagement\Models\AuthorizedRepresentativeAssignment;
 use App\Modules\UserManagement\Models\PatientProfile;
 use App\Modules\UserManagement\Models\PersonalProfile;
+use App\Modules\Notifications\Domain\InAppNotificationType;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -47,6 +50,77 @@ class CaregiverRequestWorkflowTest extends MySqlIntegrationTestCase
         $this->actingAs($caregiver)->get(route('care-network.requests.create'))->assertOk()
             ->assertDontSee($patient->email)->assertDontSee('WP03 patient')
             ->assertDontSee('بانتظار المراجعة')->assertDontSee('PENDING')->assertDontSee('health_data');
+    }
+
+    public function test_request_for_a_dependent_profile_is_routed_to_its_responsible_account(): void
+    {
+        $responsible = $this->caregiver();
+        $patientProfile = app(PatientProfileManager::class)->createForAnotherPerson($responsible->id, [
+            'full_name' => 'WP03 dependent patient',
+            'date_of_birth' => '2015-05-05',
+            'gender' => 'female',
+        ]);
+        $caregiver = $this->caregiver();
+
+        $this->actingAs($caregiver)->post(route('care-network.requests.store'), [
+            'patient_email' => $responsible->email,
+        ])->assertRedirect();
+
+        $request = CareInvitation::query()->firstOrFail();
+        $this->assertSame($patientProfile->id, $request->patient_profile_id);
+        $this->assertSame($responsible->id, $request->invitee_user_id);
+        $this->assertDatabaseHas('in_app_notifications', [
+            'recipient_account_id' => $responsible->id,
+            'type' => InAppNotificationType::CaregiverRequestCreated->value,
+            'event_key' => InAppNotificationType::CaregiverRequestCreated->value.':'.$request->id.':created',
+        ]);
+
+        $unrelated = $this->caregiver();
+        $this->actingAs($unrelated)->get(route('care-network.requests.incoming'))
+            ->assertOk()->assertDontSee($caregiver->email);
+        $this->actingAs($unrelated)->post(route('care-network.requests.accept', [
+            'connectionRequest' => $request->id,
+        ]))->assertNotFound();
+
+        $this->actingAs($responsible)->get(route('care-network.requests.incoming'))
+            ->assertOk()->assertSee($caregiver->email);
+        $this->actingAs($responsible)->post(route('care-network.requests.accept', [
+            'connectionRequest' => $request->id,
+        ]))->assertRedirect();
+
+        $this->assertSame(InvitationStatus::Accepted->value, $request->fresh()->status);
+        $this->assertDatabaseHas('care_relationships', [
+            'patient_profile_id' => $patientProfile->id,
+            'caregiver_user_id' => $caregiver->id,
+            'status' => CareRelationshipStatus::Active->value,
+        ]);
+    }
+
+    public function test_responsible_account_can_reject_a_request_for_a_dependent_profile(): void
+    {
+        $responsible = $this->caregiver();
+        $patientProfile = app(PatientProfileManager::class)->createForAnotherPerson($responsible->id, [
+            'full_name' => 'WP03 dependent patient',
+            'date_of_birth' => '2015-05-05',
+            'gender' => 'female',
+        ]);
+        $caregiver = $this->caregiver();
+
+        $this->actingAs($caregiver)->post(route('care-network.requests.store'), [
+            'patient_email' => $responsible->email,
+        ])->assertRedirect();
+
+        $request = CareInvitation::query()->firstOrFail();
+        $this->actingAs($responsible)->post(route('care-network.requests.reject', [
+            'connectionRequest' => $request->id,
+        ]))->assertRedirect();
+
+        $this->assertSame(InvitationStatus::Rejected->value, $request->fresh()->status);
+        $this->assertSame($responsible->id, $request->fresh()->responded_by_user_id);
+        $this->assertDatabaseMissing('care_relationships', [
+            'patient_profile_id' => $patientProfile->id,
+            'caregiver_user_id' => $caregiver->id,
+        ]);
     }
 
     public function test_unknown_and_ineligible_email_submissions_have_indistinguishable_caregiver_pages(): void
