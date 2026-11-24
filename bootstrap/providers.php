@@ -5,6 +5,7 @@ use App\Modules\Audit\Providers\AuditServiceProvider;
 use App\Modules\CareNetwork\Providers\CareNetworkServiceProvider;
 use App\Modules\HealthData\Providers\HealthDataServiceProvider;
 use App\Modules\Identity\Providers\IdentityServiceProvider;
+use App\Modules\Intelligence\Providers\IntelligenceServiceProvider;
 use App\Modules\MedicationAdherence\Providers\MedicationAdherenceServiceProvider;
 use App\Modules\MedicationManagement\Providers\MedicationManagementServiceProvider;
 use App\Modules\Notifications\Providers\NotificationsServiceProvider;
@@ -22,6 +23,7 @@ return [
     UserManagementServiceProvider::class,
     CareNetworkServiceProvider::class,
     HealthDataServiceProvider::class,
+    IntelligenceServiceProvider::class,
     MedicationManagementServiceProvider::class,
     MedicationAdherenceServiceProvider::class,
 ];

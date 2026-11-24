@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 final class BloodPressureReading extends Model
 {
-    protected $guarded = ['id', 'patient_id', 'recorded_by', 'unit'];
+    protected $guarded = ['id', 'patient_id', 'recorded_by', 'unit', 'measured_at_timezone', 'timestamp_status'];
 
     protected function casts(): array
     {

@@ -25,14 +25,27 @@ final class MySqlHealthDataIntegrationTest extends MySqlIntegrationTestCase
 {
     use DatabaseMigrations;
 
+    /** @var array<int, true> */
+    private array $createdBloodPressureReadingIds = [];
+
+    /** @var array<int, true> */
+    private array $createdBloodGlucoseReadingIds = [];
+
     protected function setUp(): void
     {
         // createApplication() in MySqlIntegrationTestCase enforces the guard
-        // before RefreshDatabase performs any migration or connection work.
+        // before DatabaseMigrations performs any migration or connection work.
         parent::setUp();
 
         $this->assertSame('sanad_ai_test', DB::connection()->getDatabaseName());
         $this->assertSame('mysql', DB::connection()->getDriverName());
+    }
+
+    protected function tearDown(): void
+    {
+        $this->cleanupCreatedReadings();
+
+        parent::tearDown();
     }
 
     public function test_mysql_recording_history_details_corrections_and_transaction_rollback(): void
@@ -41,19 +54,36 @@ final class MySqlHealthDataIntegrationTest extends MySqlIntegrationTestCase
         $this->actingAs($patientOwner, 'sanctum');
         $this->assertInstanceOf(PatientDataAccessContract::class, app(PatientDataAccessContract::class));
 
-        $pressure = $this->postJson($this->url($patient, 'blood-pressure'), [
+        $pressureResponse = $this->postJson($this->url($patient, 'blood-pressure'), [
             'systolic' => 121, 'diastolic' => 79, 'pulse' => 68,
-            'measured_at' => now()->toDateTimeString(), 'notes' => 'private clinical note',
+            'measured_at' => now('UTC')->format('Y-m-d\\TH:i:s\\Z'), 'measured_at_timezone' => 'UTC', 'notes' => 'private clinical note',
             'patient_id' => 999999, 'recorded_by' => 999999,
-        ])->assertCreated()->json('data');
-        $mgdl = $this->postJson($this->url($patient, 'blood-glucose'), [
+        ]);
+        $pressure = $pressureResponse->json('data');
+        if (isset($pressure['id'])) {
+            $this->trackBloodPressureReading((int) $pressure['id']);
+        }
+        $pressureResponse->assertCreated();
+
+        $mgdlResponse = $this->postJson($this->url($patient, 'blood-glucose'), [
             'value' => '104.125', 'unit' => 'mg/dL', 'context' => 'fasting',
-            'measured_at' => now()->subMinute()->toDateTimeString(),
-        ])->assertCreated()->json('data');
-        $mmol = $this->postJson($this->url($patient, 'blood-glucose'), [
+            'measured_at' => now('UTC')->subMinute()->format('Y-m-d\\TH:i:s\\Z'), 'measured_at_timezone' => 'UTC',
+        ]);
+        $mgdl = $mgdlResponse->json('data');
+        if (isset($mgdl['id'])) {
+            $this->trackBloodGlucoseReading((int) $mgdl['id']);
+        }
+        $mgdlResponse->assertCreated();
+
+        $mmolResponse = $this->postJson($this->url($patient, 'blood-glucose'), [
             'value' => '5.275', 'unit' => 'mmol/L', 'context' => 'after_meal',
-            'measured_at' => now()->subMinutes(2)->toDateTimeString(),
-        ])->assertCreated()->json('data');
+            'measured_at' => now('UTC')->subMinutes(2)->format('Y-m-d\\TH:i:s\\Z'), 'measured_at_timezone' => 'UTC',
+        ]);
+        $mmol = $mmolResponse->json('data');
+        if (isset($mmol['id'])) {
+            $this->trackBloodGlucoseReading((int) $mmol['id']);
+        }
+        $mmolResponse->assertCreated();
 
         $this->assertSame($patient, (int) $pressure['patient_id']);
         $this->assertSame((int) $patientOwner->id, (int) $pressure['recorded_by']);
@@ -93,11 +123,26 @@ final class MySqlHealthDataIntegrationTest extends MySqlIntegrationTestCase
         $this->assertSame(['profile_id' => $patient], json_decode((string) $auditMetadata, true));
         $this->assertStringNotContainsString('private clinical note', (string) $auditMetadata);
 
+        $beforeTimestampCorrection = BloodPressureReading::query()->findOrFail($pressure['id']);
+        $oldMeasuredAt = $beforeTimestampCorrection->getRawOriginal('measured_at');
+        app(HealthReadingManager::class)->correct($patientOwner, 'blood_pressure', (int) $pressure['id'], [
+            'measured_at' => '2026-11-24T09:30:00+03:00', 'measured_at_timezone' => 'Asia/Riyadh',
+        ]);
+        $timestampHistory = HealthReadingCorrection::query()
+            ->where('reading_type', 'blood_pressure')->where('reading_id', $pressure['id'])
+            ->orderByDesc('id')->firstOrFail();
+        $this->assertSame($oldMeasuredAt, $timestampHistory->previous_values['measured_at']);
+        $this->assertSame('UTC', $timestampHistory->previous_values['measured_at_timezone']);
+        $this->assertSame('resolved', $timestampHistory->previous_values['timestamp_status']);
+        $this->assertSame('2026-11-24 06:30:00', $timestampHistory->corrected_values['measured_at']);
+        $this->assertSame('Asia/Riyadh', $timestampHistory->corrected_values['measured_at_timezone']);
+        $this->assertSame('resolved', $timestampHistory->corrected_values['timestamp_status']);
+
         $this->expectException(QueryException::class);
         try {
             app(HealthReadingManager::class)->correct($patientOwner, 'blood_pressure', (int) $pressure['id'], ['systolic' => 70000]);
         } catch (QueryException $exception) {
-            $this->assertSame(2, HealthReadingCorrection::query()->where('reading_type', 'blood_pressure')->count(), 'A failed reading update must roll back its correction row.');
+            $this->assertSame(3, HealthReadingCorrection::query()->where('reading_type', 'blood_pressure')->count(), 'A failed reading update must roll back its correction row.');
             $this->assertSame(123, (int) BloodPressureReading::query()->findOrFail($pressure['id'])->systolic);
             throw $exception;
         }
@@ -119,20 +164,29 @@ final class MySqlHealthDataIntegrationTest extends MySqlIntegrationTestCase
 
         $this->actingAs($patientOwner, 'sanctum');
         $reading = app(HealthReadingManager::class)->recordPressure($patientOwner, $patient, [
-            'systolic' => 118, 'diastolic' => 77, 'measured_at' => now(),
+            'systolic' => 118, 'diastolic' => 77,
+            'measured_at' => now('UTC')->format('Y-m-d\\TH:i:s\\Z'), 'measured_at_timezone' => 'UTC',
         ]);
+        $this->trackBloodPressureReading((int) $reading->id);
 
         $this->actingAs($caregiver, 'sanctum');
         $this->getJson($this->url($patient, 'blood-pressure/'.$reading->id))->assertOk();
         $this->postJson($this->url($patient, 'blood-pressure'), [
-            'systolic' => 119, 'diastolic' => 78, 'measured_at' => now()->toDateTimeString(),
+            'systolic' => 119, 'diastolic' => 78,
+            'measured_at' => now('UTC')->format('Y-m-d\\TH:i:s\\Z'), 'measured_at_timezone' => 'UTC',
         ])->assertForbidden();
         $this->assertSame(1, BloodPressureReading::query()->where('patient_id', $patient)->count());
 
         $this->grant($relationship, PermissionGroup::HealthDataRecord);
-        $this->postJson($this->url($patient, 'blood-pressure'), [
-            'systolic' => 119, 'diastolic' => 78, 'measured_at' => now()->toDateTimeString(),
-        ])->assertCreated();
+        $recordResponse = $this->postJson($this->url($patient, 'blood-pressure'), [
+            'systolic' => 119, 'diastolic' => 78,
+            'measured_at' => now('UTC')->format('Y-m-d\\TH:i:s\\Z'), 'measured_at_timezone' => 'UTC',
+        ]);
+        $recordData = $recordResponse->json('data');
+        if (isset($recordData['id'])) {
+            $this->trackBloodPressureReading((int) $recordData['id']);
+        }
+        $recordResponse->assertCreated();
         $this->getJson($this->url($patient, 'blood-pressure/'.$reading->id))->assertOk();
 
         [, $otherPatient] = $this->patient();
@@ -141,7 +195,8 @@ final class MySqlHealthDataIntegrationTest extends MySqlIntegrationTestCase
         $relationship->forceFill(['status' => CareRelationshipStatus::Terminated->value, 'terminated_at' => now(), 'terminated_by_user_id' => $patientOwner->id])->save();
         $this->getJson($this->url($patient, 'blood-pressure/'.$reading->id))->assertForbidden();
         $this->postJson($this->url($patient, 'blood-pressure'), [
-            'systolic' => 120, 'diastolic' => 80, 'measured_at' => now()->toDateTimeString(),
+            'systolic' => 120, 'diastolic' => 80,
+            'measured_at' => now('UTC')->format('Y-m-d\\TH:i:s\\Z'), 'measured_at_timezone' => 'UTC',
         ])->assertForbidden();
         // Restore the row before DatabaseMigrations rolls back: the existing
         // CareNetwork migration intentionally refuses rollback with history.
@@ -181,8 +236,10 @@ final class MySqlHealthDataIntegrationTest extends MySqlIntegrationTestCase
         [$actor, $patient] = $this->patient();
         $this->actingAs($actor, 'sanctum');
         $reading = app(HealthReadingManager::class)->recordPressure($actor, $patient, [
-            'systolic' => 120, 'diastolic' => 80, 'measured_at' => now(),
+            'systolic' => 120, 'diastolic' => 80,
+            'measured_at' => now('UTC')->format('Y-m-d\\TH:i:s\\Z'), 'measured_at_timezone' => 'UTC',
         ]);
+        $this->trackBloodPressureReading((int) $reading->id);
 
         $prefix = sys_get_temp_dir().DIRECTORY_SEPARATOR.'healthdata-correction-'.bin2hex(random_bytes(12));
         $workers = [];
@@ -219,6 +276,50 @@ final class MySqlHealthDataIntegrationTest extends MySqlIntegrationTestCase
     private function url(int $patient, string $suffix = ''): string
     {
         return "/api/v1/patient-profiles/{$patient}/health-data".($suffix === '' ? '' : '/'.$suffix);
+    }
+
+    private function trackBloodPressureReading(int $id): void
+    {
+        $this->createdBloodPressureReadingIds[$id] = true;
+    }
+
+    private function trackBloodGlucoseReading(int $id): void
+    {
+        $this->createdBloodGlucoseReadingIds[$id] = true;
+    }
+
+    private function cleanupCreatedReadings(): void
+    {
+        if ($this->createdBloodPressureReadingIds === [] && $this->createdBloodGlucoseReadingIds === []) {
+            return;
+        }
+
+        $connection = DB::connection();
+        if ($connection->getDriverName() !== 'mysql' || $connection->getDatabaseName() !== 'sanad_ai_test') {
+            throw new \LogicException('Refusing to clean up readings outside the isolated MySQL test database.');
+        }
+
+        $bloodPressureIds = array_keys($this->createdBloodPressureReadingIds);
+        $bloodGlucoseIds = array_keys($this->createdBloodGlucoseReadingIds);
+
+        $connection->transaction(function () use ($connection, $bloodPressureIds, $bloodGlucoseIds): void {
+            if ($bloodPressureIds !== []) {
+                $connection->table('health_reading_corrections')
+                    ->whereIn('blood_pressure_reading_id', $bloodPressureIds)
+                    ->delete();
+            }
+            if ($bloodGlucoseIds !== []) {
+                $connection->table('health_reading_corrections')
+                    ->whereIn('blood_glucose_reading_id', $bloodGlucoseIds)
+                    ->delete();
+            }
+            if ($bloodPressureIds !== []) {
+                $connection->table('blood_pressure_readings')->whereIn('id', $bloodPressureIds)->delete();
+            }
+            if ($bloodGlucoseIds !== []) {
+                $connection->table('blood_glucose_readings')->whereIn('id', $bloodGlucoseIds)->delete();
+            }
+        });
     }
 
     /** @return array{User, int} */
