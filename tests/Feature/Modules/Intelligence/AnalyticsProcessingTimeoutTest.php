@@ -31,6 +31,7 @@ class AnalyticsProcessingTimeoutTest extends TestCase
             'services.intelligence.base_url' => 'http://python.test:8001',
             'services.intelligence.connect_timeout' => 2,
             'services.intelligence.request_timeout' => 12,
+            'services.intelligence.api_key' => 'synthetic-test-service-key',
         ]);
         Http::preventStrayRequests();
     }

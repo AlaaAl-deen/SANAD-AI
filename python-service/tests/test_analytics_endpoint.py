@@ -8,11 +8,13 @@ from app.analytics.service import (
     calculate_analytics,
     calculate_analytics_with_timeout,
 )
+from app.core.config import Settings
 from app.main import create_app
 from app.schemas.analytics_request import AnalyticsRequestInput
 from app.schemas.analytics_response import AnalyticsResponseOutput
 
 pytestmark = pytest.mark.anyio
+SERVICE_API_KEY = "synthetic-test-service-key"
 
 
 def _reading(at: str, systolic: int, diastolic: int, glucose: str):
@@ -78,11 +80,14 @@ def request_payload(*, comparison=False, current_pressure=True, current_glucose=
 
 @pytest.fixture
 async def analytics_client():
-    application = create_app()
+    application = create_app(
+        settings=Settings(_env_file=None, ai_enabled=False, service_api_key=SERVICE_API_KEY)
+    )
     async with application.router.lifespan_context(application):
         async with AsyncClient(
             transport=ASGITransport(app=application, raise_app_exceptions=False),
             base_url="http://testserver",
+            headers={"X-Service-API-Key": SERVICE_API_KEY},
         ) as client:
             yield client
 
@@ -197,9 +202,53 @@ async def test_timeout_maps_to_safe_504_without_partial_output(monkeypatch, anal
 
 
 async def test_health_endpoint_remains_functional(analytics_client):
+    analytics_client.headers.pop("X-Service-API-Key")
     response = await analytics_client.get("/api/v1/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+async def test_missing_service_api_key_is_rejected_before_request_validation(analytics_client):
+    analytics_client.headers.pop("X-Service-API-Key")
+    response = await analytics_client.post("/api/v1/analytics", content=b"not-json")
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "error": {"code": "service_authentication_failed", "message": "Authentication failed."}
+    }
+    assert SERVICE_API_KEY not in response.text
+
+
+async def test_incorrect_service_api_key_is_rejected_without_leaking_either_key(analytics_client, caplog):
+    wrong_key = "synthetic-wrong-service-key"
+    analytics_client.headers["X-Service-API-Key"] = wrong_key
+    response = await analytics_client.post("/api/v1/analytics", json=request_payload())
+
+    assert response.status_code == 401
+    assert wrong_key not in response.text
+    assert SERVICE_API_KEY not in response.text
+    assert wrong_key not in caplog.text
+    assert SERVICE_API_KEY not in caplog.text
+
+
+async def test_missing_server_service_api_key_fails_closed():
+    application = create_app(settings=Settings(_env_file=None, ai_enabled=False))
+    async with application.router.lifespan_context(application):
+        async with AsyncClient(
+            transport=ASGITransport(app=application, raise_app_exceptions=False),
+            base_url="http://testserver",
+        ) as client:
+            response = await client.post("/api/v1/analytics", json=request_payload())
+
+    assert response.status_code == 503
+    assert "service_api_key" not in response.text
+
+
+async def test_other_api_routes_inherit_service_authentication(analytics_client):
+    analytics_client.headers.pop("X-Service-API-Key")
+    response = await analytics_client.post("/api/v1/assistant/summaries", json={})
+
+    assert response.status_code == 401
 
 
 def test_application_service_returns_response_model_without_fastapi():

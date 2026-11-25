@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     ai_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
     ai_max_retries: int = Field(default=1, strict=True, ge=0, le=1)
     ai_retry_backoff_seconds: float = Field(default=1.0, ge=0, le=10)
+    service_api_key: SecretStr | None = Field(default=None, repr=False)
     gemini_api_key: SecretStr | None = Field(default=None, repr=False)
     gemini_model: GeminiModelName | None = None
 

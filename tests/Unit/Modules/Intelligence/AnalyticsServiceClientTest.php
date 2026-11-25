@@ -3,6 +3,7 @@
 namespace Tests\Unit\Modules\Intelligence;
 
 use App\Modules\Intelligence\Exceptions\AnalyticsProcessingTimeoutException;
+use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
 use App\Modules\Intelligence\Services\AnalyticsServiceClient;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
@@ -20,6 +21,7 @@ class AnalyticsServiceClientTest extends TestCase
             'services.intelligence.base_url' => 'http://python.test:8001',
             'services.intelligence.connect_timeout' => 2.0,
             'services.intelligence.request_timeout' => 12.0,
+            'services.intelligence.api_key' => 'synthetic-test-service-key',
         ]);
         Http::preventStrayRequests();
     }
@@ -39,8 +41,125 @@ class AnalyticsServiceClientTest extends TestCase
             $request->method() === 'POST'
             && $request->url() === 'http://python.test:8001/api/v1/analytics'
             && $request->hasHeader('Accept', 'application/json')
+            && $request->hasHeader('X-Service-API-Key', 'synthetic-test-service-key')
             && $request->data() === $payload
         );
+    }
+
+    public function test_production_allows_https_service_url(): void
+    {
+        $this->app['env'] = 'production';
+        config(['services.intelligence.base_url' => 'https://python.test:8001']);
+        Http::fake([
+            'https://python.test:8001/api/v1/analytics' => Http::response($this->responsePayload(), 200),
+        ]);
+
+        app(AnalyticsServiceClient::class)->analyze($this->requestPayload());
+
+        Http::assertSent(static fn (Request $request): bool =>
+            $request->url() === 'https://python.test:8001/api/v1/analytics'
+            && $request->hasHeader('X-Service-API-Key', 'synthetic-test-service-key')
+        );
+    }
+
+    public function test_production_rejects_http_service_url_before_sending_request(): void
+    {
+        $this->app['env'] = 'production';
+        config(['services.intelligence.base_url' => 'http://python.test:8001']);
+        Http::fake();
+
+        try {
+            app(AnalyticsServiceClient::class)->analyze($this->requestPayload());
+            $this->fail('Expected production HTTP service configuration to be rejected.');
+        } catch (AnalyticsConfigurationException $exception) {
+            $this->assertSame('Analytics service request failed.', $exception->getMessage());
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_production_rejects_missing_or_malformed_service_url_before_sending_request(): void
+    {
+        $this->app['env'] = 'production';
+        Http::fake();
+
+        foreach ([null, '', 'python.test:8001', 'https:/path', 'https:///path', 'https://', 'https://:443'] as $baseUrl) {
+            config(['services.intelligence.base_url' => $baseUrl]);
+
+            try {
+                app(AnalyticsServiceClient::class)->analyze($this->requestPayload());
+                $this->fail('Expected malformed production service URL configuration to be rejected.');
+            } catch (AnalyticsConfigurationException $exception) {
+                $this->assertSame('Analytics service request failed.', $exception->getMessage());
+            }
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_local_environment_allows_loopback_http_service_url(): void
+    {
+        $this->app['env'] = 'local';
+        config(['services.intelligence.base_url' => 'http://127.0.0.1:8001']);
+        Http::fake([
+            'http://127.0.0.1:8001/api/v1/analytics' => Http::response($this->responsePayload(), 200),
+        ]);
+
+        app(AnalyticsServiceClient::class)->analyze($this->requestPayload());
+
+        Http::assertSent(static fn (Request $request): bool =>
+            $request->url() === 'http://127.0.0.1:8001/api/v1/analytics'
+            && $request->hasHeader('X-Service-API-Key', 'synthetic-test-service-key')
+        );
+    }
+
+    public function test_testing_environment_remains_compatible_with_http_service_url(): void
+    {
+        $this->app['env'] = 'testing';
+        config(['services.intelligence.base_url' => 'http://python.test:8001']);
+        Http::fake([
+            'http://python.test:8001/api/v1/analytics' => Http::response($this->responsePayload(), 200),
+        ]);
+
+        app(AnalyticsServiceClient::class)->analyze($this->requestPayload());
+
+        Http::assertSent(static fn (Request $request): bool =>
+            $request->url() === 'http://python.test:8001/api/v1/analytics'
+            && $request->hasHeader('X-Service-API-Key', 'synthetic-test-service-key')
+        );
+    }
+
+    public function test_missing_service_api_key_fails_without_sending_an_unauthenticated_request(): void
+    {
+        config(['services.intelligence.api_key' => null]);
+
+        try {
+            app(AnalyticsServiceClient::class)->analyze($this->requestPayload());
+            $this->fail('Expected missing service authentication configuration to fail.');
+        } catch (AnalyticsConfigurationException $exception) {
+            $this->assertSame('Analytics service request failed.', $exception->getMessage());
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_malformed_service_api_key_fails_without_sending_a_request(): void
+    {
+        Http::fake();
+
+        foreach ([" synthetic-key ", "synthetic\nkey", 'synthetïc-key'] as $apiKey) {
+            config(['services.intelligence.api_key' => $apiKey]);
+
+            try {
+                app(AnalyticsServiceClient::class)->analyze($this->requestPayload());
+                $this->fail('Expected malformed service authentication configuration to fail.');
+            } catch (AnalyticsConfigurationException $exception) {
+                $this->assertSame('Analytics service request failed.', $exception->getMessage());
+                $this->assertStringNotContainsString($apiKey, $exception->getMessage());
+            }
+        }
+
+        Http::assertNothingSent();
     }
 
     public function test_mismatched_request_id_is_rejected_without_exposing_the_value(): void

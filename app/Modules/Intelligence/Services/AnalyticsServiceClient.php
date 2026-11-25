@@ -3,6 +3,7 @@
 namespace App\Modules\Intelligence\Services;
 
 use App\Modules\Intelligence\Exceptions\AnalyticsProcessingTimeoutException;
+use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
 use DateTimeImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
@@ -29,12 +30,33 @@ final class AnalyticsServiceClient
      */
     public function analyze(array $payload): array
     {
+        $apiKey = config('services.intelligence.api_key');
+        if (! is_string($apiKey)
+            || $apiKey === ''
+            || trim($apiKey) !== $apiKey
+            || preg_match('/^[\x21-\x7E]+$/D', $apiKey) !== 1) {
+            throw new AnalyticsConfigurationException('Analytics service request failed.');
+        }
+
+        $baseUrl = (string) config('services.intelligence.base_url');
+        if (app()->environment('production')) {
+            $parsedUrl = parse_url($baseUrl);
+            if (! is_array($parsedUrl)
+                || filter_var($baseUrl, FILTER_VALIDATE_URL) === false
+                || strtolower((string) ($parsedUrl['scheme'] ?? '')) !== 'https'
+                || ! is_string($parsedUrl['host'] ?? null)
+                || $parsedUrl['host'] === '') {
+                throw new AnalyticsConfigurationException('Analytics service request failed.');
+            }
+        }
+
         try {
-            $response = Http::baseUrl((string) config('services.intelligence.base_url'))
+            $response = Http::baseUrl($baseUrl)
                 ->connectTimeout((float) config('services.intelligence.connect_timeout', 2))
                 ->timeout((float) config('services.intelligence.request_timeout', 12))
                 ->acceptJson()
                 ->asJson()
+                ->withHeaders(['X-Service-API-Key' => $apiKey])
                 ->post(self::ENDPOINT, $payload);
         } catch (ConnectionException) {
             throw new RuntimeException('Analytics service request failed.');

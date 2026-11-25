@@ -37,6 +37,7 @@ return [
 
     'intelligence' => [
         'base_url' => env('INTELLIGENCE_SERVICE_BASE_URL', 'http://127.0.0.1:8001'),
+        'api_key' => env('INTELLIGENCE_SERVICE_API_KEY'),
         'connect_timeout' => (float) env('INTELLIGENCE_SERVICE_CONNECT_TIMEOUT', 2),
         'request_timeout' => (float) env('INTELLIGENCE_SERVICE_REQUEST_TIMEOUT', 12),
     ],

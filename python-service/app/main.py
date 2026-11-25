@@ -10,6 +10,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
 from app.middleware.resource_limits import AnalyticsRequestResourceProtectionMiddleware
+from app.middleware.service_api_key import ServiceApiKeyMiddleware
 from app.providers.base import TextGenerationProvider
 from app.providers.factory import ProviderConstructor, create_provider
 
@@ -63,6 +64,8 @@ def create_app(
     application.state.settings = settings
     application.state.provider_factories = provider_factories
     application.add_middleware(AnalyticsRequestResourceProtectionMiddleware)
+    # Registered after resource protection so authentication rejects requests before body parsing.
+    application.add_middleware(ServiceApiKeyMiddleware, api_key=settings.service_api_key)
     application.include_router(api_router, prefix="/api/v1")
     install_error_handlers(application)
 
