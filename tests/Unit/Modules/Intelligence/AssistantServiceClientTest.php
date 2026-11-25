@@ -1,0 +1,301 @@
+<?php
+
+namespace Tests\Unit\Modules\Intelligence;
+
+use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
+use App\Modules\Intelligence\Services\AssistantServiceClient;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
+use RuntimeException;
+use Tests\TestCase;
+
+class AssistantServiceClientTest extends TestCase
+{
+    private const BASE_URL = 'http://python.test:8001';
+
+    private const API_KEY = 'synthetic-test-service-key';
+
+    private const REQUEST_ID = 'b645fbe5-093d-4aab-ae4b-d680035f12ac';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config([
+            'services.intelligence.base_url' => self::BASE_URL,
+            'services.intelligence.connect_timeout' => 2.0,
+            'services.intelligence.request_timeout' => 12.0,
+            'services.intelligence.api_key' => self::API_KEY,
+        ]);
+        Http::preventStrayRequests();
+    }
+
+    public function test_it_posts_the_exact_contract_payload_with_service_authentication(): void
+    {
+        $payload = $this->requestPayload();
+        Http::fake(['*' => Http::response($this->completedResponse(), 200)]);
+
+        $result = app(AssistantServiceClient::class)->respond($payload);
+
+        $this->assertSame($this->completedResponse(), $result);
+        Http::assertSent(static fn (Request $request): bool =>
+            $request->method() === 'POST'
+            && $request->url() === self::BASE_URL.'/api/v1/assistant'
+            && $request->hasHeader('Accept', 'application/json')
+            && $request->hasHeader('X-Service-API-Key', self::API_KEY)
+            && $request->data() === $payload
+        );
+    }
+
+    public function test_assistant_level_error_in_http_200_is_preserved_as_an_error_response(): void
+    {
+        $expected = $this->errorResponse('unavailable');
+        Http::fake(['*' => Http::response($expected, 200)]);
+
+        $result = app(AssistantServiceClient::class)->respond($this->requestPayload());
+
+        $this->assertSame('error', $result['status']);
+        $this->assertSame('unavailable', $result['error_category']);
+        $this->assertNull($result['explanation']);
+        $this->assertSame([], $result['facts']);
+    }
+
+    public function test_nonempty_whitespace_explanation_matches_python_response_contract(): void
+    {
+        $response = $this->completedResponse();
+        $response['explanation'] = ' ';
+        Http::fake(['*' => Http::response($response, 200)]);
+
+        $result = app(AssistantServiceClient::class)->respond($this->requestPayload());
+
+        $this->assertSame(' ', $result['explanation']);
+
+        $response['explanation'] = '';
+        Http::fake(['*' => Http::response($response, 200)]);
+        $this->assertInvalidResponse();
+    }
+
+    public function test_connection_failure_and_timeout_are_safe(): void
+    {
+        foreach ([
+            'connection refused: private host detail',
+            'cURL request timed out: private timeout detail',
+        ] as $detail) {
+            Http::fake(static function () use ($detail): never {
+                throw new ConnectionException($detail);
+            });
+
+            $exception = $this->assertRequestFailure();
+            $this->assertSame('Assistant service request failed.', $exception->getMessage());
+            $this->assertStringNotContainsString('private', $exception->getMessage());
+        }
+    }
+
+    public function test_non_success_http_response_is_safe_and_does_not_expose_upstream_body(): void
+    {
+        Http::fake(['*' => Http::response(['message' => 'private upstream detail'], 503)]);
+
+        $exception = $this->assertRequestFailure();
+
+        $this->assertSame('Assistant service request failed.', $exception->getMessage());
+        $this->assertStringNotContainsString('private upstream detail', $exception->getMessage());
+    }
+
+    public function test_invalid_json_and_malformed_response_are_rejected_safely(): void
+    {
+        Http::fake(['*' => Http::response('private malformed body', 200)]);
+        $this->assertInvalidResponse();
+
+        Http::fake(['*' => Http::response(['request_id' => self::REQUEST_ID], 200)]);
+        $this->assertInvalidResponse();
+
+        $unknownField = $this->completedResponse();
+        $unknownField['provider_debug'] = 'private response detail';
+        Http::fake(['*' => Http::response($unknownField, 200)]);
+        $this->assertInvalidResponse();
+    }
+
+    public function test_malformed_nested_fact_and_cross_request_reference_are_rejected(): void
+    {
+        $response = $this->completedResponse();
+        $response['facts'][0]['provider_field'] = 'unknown';
+        Http::fake(['*' => Http::response($response, 200)]);
+        $this->assertInvalidResponse();
+
+        $response = $this->completedResponse();
+        $response['referenced_fact_ids'] = ['f_deadbeef'];
+        Http::fake(['*' => Http::response($response, 200)]);
+        $this->assertInvalidResponse();
+    }
+
+    public function test_mismatched_or_malformed_response_request_id_is_rejected(): void
+    {
+        $response = $this->completedResponse();
+        $response['request_id'] = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        Http::fake(['*' => Http::response($response, 200)]);
+        $this->assertInvalidResponse();
+
+        $response['request_id'] = 'not-a-uuid';
+        Http::fake(['*' => Http::response($response, 200)]);
+        $this->assertInvalidResponse();
+    }
+
+    public function test_production_requires_https_and_a_valid_host_before_sending(): void
+    {
+        $this->app['env'] = 'production';
+        Http::fake(['*' => Http::response($this->completedResponse(), 200)]);
+
+        foreach ([
+            'http://python.test:8001', 'https:/path', 'https:///path', 'https://',
+            'python.test:8001', null, '',
+        ] as $baseUrl) {
+            config(['services.intelligence.base_url' => $baseUrl]);
+            try {
+                app(AssistantServiceClient::class)->respond($this->requestPayload());
+                $this->fail('Expected invalid production service URL to be rejected.');
+            } catch (AnalyticsConfigurationException $exception) {
+                $this->assertSame('Assistant service request failed.', $exception->getMessage());
+            }
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_production_https_with_a_valid_host_is_accepted(): void
+    {
+        $this->app['env'] = 'production';
+        config(['services.intelligence.base_url' => 'https://python.test:8001']);
+        Http::fake(['*' => Http::response($this->completedResponse(), 200)]);
+
+        app(AssistantServiceClient::class)->respond($this->requestPayload());
+
+        Http::assertSent(static fn (Request $request): bool =>
+            $request->url() === 'https://python.test:8001/api/v1/assistant'
+        );
+    }
+
+    public function test_local_and_testing_environments_keep_http_support(): void
+    {
+        $this->app['env'] = 'local';
+        config(['services.intelligence.base_url' => 'http://127.0.0.1:8001']);
+        Http::fake(['*' => Http::response($this->completedResponse(), 200)]);
+        app(AssistantServiceClient::class)->respond($this->requestPayload());
+        Http::assertSent(static fn (Request $request): bool =>
+            $request->url() === 'http://127.0.0.1:8001/api/v1/assistant'
+        );
+
+        $this->app['env'] = 'testing';
+        config(['services.intelligence.base_url' => self::BASE_URL]);
+        Http::fake(['*' => Http::response($this->completedResponse(), 200)]);
+        app(AssistantServiceClient::class)->respond($this->requestPayload());
+        Http::assertSent(static fn (Request $request): bool =>
+            $request->url() === self::BASE_URL.'/api/v1/assistant'
+        );
+    }
+
+    public function test_missing_or_malformed_api_key_is_rejected_before_sending(): void
+    {
+        Http::fake();
+        foreach ([null, '', ' synthetic-key ', "synthetic\nkey", 'synthetïc-key'] as $apiKey) {
+            config(['services.intelligence.api_key' => $apiKey]);
+            try {
+                app(AssistantServiceClient::class)->respond($this->requestPayload());
+                $this->fail('Expected invalid service API key to be rejected.');
+            } catch (AnalyticsConfigurationException $exception) {
+                $this->assertSame('Assistant service request failed.', $exception->getMessage());
+                if (is_string($apiKey) && trim($apiKey) !== '') {
+                    $this->assertStringNotContainsString(trim($apiKey), $exception->getMessage());
+                }
+            }
+        }
+        Http::assertNothingSent();
+    }
+
+    public function test_malformed_service_url_is_rejected_before_sending_in_local_environment(): void
+    {
+        config(['services.intelligence.base_url' => 'http:/missing-host']);
+        Http::fake();
+
+        try {
+            app(AssistantServiceClient::class)->respond($this->requestPayload());
+            $this->fail('Expected malformed service URL to be rejected.');
+        } catch (AnalyticsConfigurationException $exception) {
+            $this->assertSame('Assistant service request failed.', $exception->getMessage());
+        }
+
+        Http::assertNothingSent();
+    }
+
+    private function assertRequestFailure(): RuntimeException
+    {
+        try {
+            app(AssistantServiceClient::class)->respond($this->requestPayload());
+        } catch (RuntimeException $exception) {
+            return $exception;
+        }
+
+        $this->fail('Expected the assistant service request to fail.');
+    }
+
+    private function assertInvalidResponse(): void
+    {
+        try {
+            app(AssistantServiceClient::class)->respond($this->requestPayload());
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Assistant service returned an invalid response.', $exception->getMessage());
+
+            return;
+        }
+
+        $this->fail('Expected an invalid assistant response to be rejected.');
+    }
+
+    /** @return array<string, mixed> */
+    private function requestPayload(): array
+    {
+        return [
+            'request_id' => self::REQUEST_ID,
+            'request_type' => 'summary',
+            'language' => 'ar',
+            'context' => ['period' => '7d', 'timezone' => 'Asia/Riyadh', 'as_of' => '2026-11-25'],
+            'facts' => [[
+                'fact_id' => 'f_1234abcd',
+                'fact_type' => 'reading_count',
+                'value' => ['kind' => 'count', 'value' => 4],
+            ]],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function completedResponse(): array
+    {
+        return [
+            'request_id' => self::REQUEST_ID,
+            'status' => 'completed',
+            'language' => 'ar',
+            'facts' => [[
+                'fact_id' => 'f_1234abcd',
+                'fact_type' => 'reading_count',
+                'value' => ['kind' => 'count', 'value' => 4],
+                'unit' => null,
+            ]],
+            'explanation' => 'يتضمن الملخص أربعة قياسات.',
+            'referenced_fact_ids' => ['f_1234abcd'],
+            'error_category' => null,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function errorResponse(string $category): array
+    {
+        return [
+            'request_id' => self::REQUEST_ID,
+            'status' => 'error',
+            'language' => 'ar',
+            'facts' => [],
+            'explanation' => null,
+            'referenced_fact_ids' => [],
+            'error_category' => $category,
+        ];
+    }
+}

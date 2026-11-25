@@ -1,0 +1,422 @@
+<?php
+
+namespace App\Modules\Intelligence\Services;
+
+use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Http;
+use JsonException;
+use RuntimeException;
+use stdClass;
+
+/** Sends a strict, request-scoped assistant contract to the Python service. */
+final class AssistantServiceClient
+{
+    private const ENDPOINT = '/api/v1/assistant';
+
+    private const UUID_PATTERN = '/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/D';
+
+    private const FACT_ID_PATTERN = '/^f_[0-9a-f]{8}$/D';
+
+    private const DECIMAL_PATTERN = '/^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?$/D';
+
+    private const FACT_TYPES = [
+        'reading_count', 'statistic', 'trend', 'comparison', 'quality', 'latest_reading', 'finding',
+    ];
+
+    private const FACT_UNITS = ['mmHg', 'mg/dL', 'mmol/L', '%', 'days'];
+
+    private const ERROR_CATEGORIES = [
+        'disabled', 'unavailable', 'timeout', 'invalid_output', 'insufficient_data', 'unsupported_input',
+    ];
+
+    /**
+     * Send an already-prepared request matching the Python assistant contract.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    public function respond(array $payload): array
+    {
+        $apiKey = config('services.intelligence.api_key');
+        if (! is_string($apiKey)
+            || $apiKey === ''
+            || trim($apiKey) !== $apiKey
+            || preg_match('/^[\x21-\x7E]+$/D', $apiKey) !== 1) {
+            throw new AnalyticsConfigurationException('Assistant service request failed.');
+        }
+
+        $baseUrl = $this->baseUrl(config('services.intelligence.base_url'));
+
+        try {
+            $response = Http::baseUrl($baseUrl)
+                ->connectTimeout((float) config('services.intelligence.connect_timeout', 2))
+                ->timeout((float) config('services.intelligence.request_timeout', 12))
+                ->acceptJson()
+                ->asJson()
+                ->withHeaders(['X-Service-API-Key' => $apiKey])
+                ->post(self::ENDPOINT, $payload);
+        } catch (ConnectionException) {
+            throw new RuntimeException('Assistant service request failed.');
+        }
+
+        if (! $response->successful()) {
+            throw new RuntimeException('Assistant service request failed.');
+        }
+
+        try {
+            $decoded = json_decode($response->body(), flags: JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            throw $this->invalidResponse();
+        }
+
+        return $this->validateResponse($decoded, $payload);
+    }
+
+    private function baseUrl(mixed $value): string
+    {
+        if (! is_string($value) || $value === '' || trim($value) !== $value || filter_var($value, FILTER_VALIDATE_URL) === false) {
+            throw new AnalyticsConfigurationException('Assistant service request failed.');
+        }
+
+        $parts = parse_url($value);
+        $scheme = is_array($parts) ? strtolower((string) ($parts['scheme'] ?? '')) : '';
+        $host = is_array($parts) ? ($parts['host'] ?? null) : null;
+        if (! is_string($host) || $host === '' || ! in_array($scheme, ['http', 'https'], true)
+            || (app()->environment('production') && $scheme !== 'https')) {
+            throw new AnalyticsConfigurationException('Assistant service request failed.');
+        }
+
+        return $value;
+    }
+
+    /** @param array<string, mixed> $request */
+    private function validateResponse(mixed $response, array $request): array
+    {
+        $data = $this->objectFields(
+            $response,
+            ['request_id', 'status'],
+            ['language', 'facts', 'explanation', 'referenced_fact_ids', 'error_category'],
+        );
+        $data += [
+            'language' => 'ar',
+            'facts' => [],
+            'explanation' => null,
+            'referenced_fact_ids' => [],
+            'error_category' => null,
+        ];
+
+        if (! is_string($data['request_id'])
+            || preg_match(self::UUID_PATTERN, $data['request_id']) !== 1
+            || ! is_string($request['request_id'] ?? null)
+            || $data['request_id'] !== $request['request_id']
+            || ! in_array($data['status'], ['completed', 'error'], true)
+            || $data['language'] !== 'ar'
+            || ! is_array($data['facts'])
+            || ! array_is_list($data['facts'])
+            || count($data['facts']) > 10
+            || ! is_array($data['referenced_fact_ids'])
+            || ! array_is_list($data['referenced_fact_ids'])
+            || count($data['referenced_fact_ids']) > 10) {
+            throw $this->invalidResponse();
+        }
+
+        $factIds = [];
+        $facts = [];
+        foreach ($data['facts'] as $fact) {
+            $validatedFact = $this->fact($fact);
+            if (in_array($validatedFact['fact_id'], $factIds, true)) {
+                throw $this->invalidResponse();
+            }
+            $factIds[] = $validatedFact['fact_id'];
+            $facts[] = $validatedFact;
+        }
+        $data['facts'] = $facts;
+
+        foreach ($data['referenced_fact_ids'] as $factId) {
+            if (! is_string($factId) || preg_match(self::FACT_ID_PATTERN, $factId) !== 1) {
+                throw $this->invalidResponse();
+            }
+        }
+
+        if ($data['status'] === 'completed') {
+            if (! is_string($data['explanation'])
+                || $data['explanation'] === ''
+                || $this->textLength($data['explanation']) > 8_000
+                || $data['error_category'] !== null
+                || $data['referenced_fact_ids'] === []
+                || count($data['referenced_fact_ids']) !== count(array_unique($data['referenced_fact_ids']))) {
+                throw $this->invalidResponse();
+            }
+            foreach ($data['referenced_fact_ids'] as $factId) {
+                if (! in_array($factId, $factIds, true)) {
+                    throw $this->invalidResponse();
+                }
+            }
+        } elseif ($data['facts'] !== [] || $data['explanation'] !== null
+            || $data['referenced_fact_ids'] !== []
+            || ! is_string($data['error_category'])
+            || ! in_array($data['error_category'], self::ERROR_CATEGORIES, true)) {
+            throw $this->invalidResponse();
+        }
+
+        return $data;
+    }
+
+    private function fact(mixed $value): array
+    {
+        $fact = $this->objectFields($value, ['fact_id', 'fact_type', 'value'], ['unit']);
+        $fact += ['unit' => null];
+        if (! is_string($fact['fact_id']) || preg_match(self::FACT_ID_PATTERN, $fact['fact_id']) !== 1
+            || ! is_string($fact['fact_type']) || ! in_array($fact['fact_type'], self::FACT_TYPES, true)) {
+            throw $this->invalidResponse();
+        }
+
+        $fact['value'] = $this->factValue($fact['value']);
+        $expectedKind = [
+            'reading_count' => 'count', 'statistic' => 'statistic', 'trend' => 'trend',
+            'comparison' => 'comparison', 'quality' => 'quality',
+            'latest_reading' => 'latest_reading', 'finding' => 'finding',
+        ][$fact['fact_type']];
+        if ($fact['value']['kind'] !== $expectedKind) {
+            throw $this->invalidResponse();
+        }
+
+        if ($fact['unit'] !== null && (! is_string($fact['unit']) || ! in_array($fact['unit'], self::FACT_UNITS, true))) {
+            throw $this->invalidResponse();
+        }
+        $hasNumericValue = match ($fact['fact_type']) {
+            'statistic' => $fact['value']['mean'] !== null || $fact['value']['minimum'] !== null || $fact['value']['maximum'] !== null,
+            'trend' => $fact['value']['delta'] !== null || $fact['value']['percent_delta'] !== null,
+            'comparison' => $fact['value']['current_value'] !== null
+                || $fact['value']['comparison_value'] !== null || $fact['value']['delta'] !== null,
+            default => false,
+        };
+        if ($hasNumericValue && $fact['unit'] === null) {
+            throw $this->invalidResponse();
+        }
+
+        return $fact;
+    }
+
+    private function factValue(mixed $value): array
+    {
+        if (! $value instanceof stdClass || ! is_string($value->kind ?? null)) {
+            throw $this->invalidResponse();
+        }
+
+        $kind = $value->kind;
+        return match ($kind) {
+            'count' => $this->countValue($value),
+            'statistic' => $this->statisticValue($value),
+            'trend' => $this->trendValue($value),
+            'comparison' => $this->comparisonValue($value),
+            'quality' => $this->qualityValue($value),
+            'latest_reading' => $this->latestReadingValue($value),
+            'finding' => $this->findingValue($value),
+            default => throw $this->invalidResponse(),
+        };
+    }
+
+    private function countValue(stdClass $value): array
+    {
+        $data = $this->objectFields($value, ['kind', 'value']);
+        $this->integer($data['value'], 0, 1_000_000);
+        $this->literal($data['kind'], 'count');
+
+        return $data;
+    }
+
+    private function statisticValue(stdClass $value): array
+    {
+        $data = $this->objectFields($value, ['kind', 'status', 'reading_count'], ['mean', 'minimum', 'maximum']);
+        $data += ['mean' => null, 'minimum' => null, 'maximum' => null];
+        $this->literal($data['kind'], 'statistic');
+        $this->oneOf($data['status'], ['complete', 'partial', 'insufficient_data']);
+        $this->integer($data['reading_count'], 0, 1_000_000);
+        foreach (['mean', 'minimum', 'maximum'] as $field) {
+            $this->nullable($data[$field], fn ($v) => $this->decimal($v));
+        }
+        if (array_filter([$data['mean'], $data['minimum'], $data['maximum']], fn ($v) => $v !== null) !== []
+            && $data['reading_count'] < 2) {
+            throw $this->invalidResponse();
+        }
+
+        return $data;
+    }
+
+    private function trendValue(stdClass $value): array
+    {
+        $data = $this->objectFields($value, ['kind', 'status'], [
+            'direction', 'delta', 'percent_delta', 'current_count', 'comparison_count',
+        ]);
+        $data += ['direction' => null, 'delta' => null, 'percent_delta' => null, 'current_count' => null, 'comparison_count' => null];
+        $this->literal($data['kind'], 'trend');
+        $this->oneOf($data['status'], ['complete', 'insufficient_data', 'not_requested']);
+        $this->nullable($data['direction'], fn ($v) => $this->oneOf($v, ['increasing', 'decreasing', 'stable']));
+        foreach (['delta', 'percent_delta'] as $field) {
+            $this->nullable($data[$field], fn ($v) => $this->decimal($v));
+        }
+        foreach (['current_count', 'comparison_count'] as $field) {
+            $this->nullable($data[$field], fn ($v) => $this->integer($v, 0, 1_000_000));
+        }
+        $hasResult = $data['direction'] !== null || $data['delta'] !== null || $data['percent_delta'] !== null;
+        if ($hasResult && (($data['current_count'] ?? 0) < 2 || ($data['comparison_count'] ?? 0) < 2)) {
+            throw $this->invalidResponse();
+        }
+
+        return $data;
+    }
+
+    private function comparisonValue(stdClass $value): array
+    {
+        $data = $this->objectFields($value, ['kind', 'status'], [
+            'current_value', 'comparison_value', 'delta', 'direction', 'current_count', 'comparison_count',
+        ]);
+        $data += [
+            'current_value' => null, 'comparison_value' => null, 'delta' => null, 'direction' => null,
+            'current_count' => null, 'comparison_count' => null,
+        ];
+        $this->literal($data['kind'], 'comparison');
+        $this->oneOf($data['status'], ['complete', 'partial', 'insufficient_data']);
+        foreach (['current_value', 'comparison_value', 'delta'] as $field) {
+            $this->nullable($data[$field], fn ($v) => $this->decimal($v));
+        }
+        $this->nullable($data['direction'], fn ($v) => $this->oneOf($v, ['increasing', 'decreasing', 'stable']));
+        foreach (['current_count', 'comparison_count'] as $field) {
+            $this->nullable($data[$field], fn ($v) => $this->integer($v, 0, 1_000_000));
+        }
+        if (($data['current_value'] !== null && ($data['current_count'] ?? 0) < 2)
+            || ($data['comparison_value'] !== null && ($data['comparison_count'] ?? 0) < 2)
+            || (($data['delta'] !== null || $data['direction'] !== null)
+                && (($data['current_count'] ?? 0) < 2 || ($data['comparison_count'] ?? 0) < 2))) {
+            throw $this->invalidResponse();
+        }
+
+        return $data;
+    }
+
+    private function qualityValue(stdClass $value): array
+    {
+        $data = $this->objectFields($value, ['kind'], ['fully_missing_days', 'partial_coverage_days', 'warnings']);
+        $data += ['fully_missing_days' => [], 'partial_coverage_days' => [], 'warnings' => []];
+        $this->literal($data['kind'], 'quality');
+        foreach (['fully_missing_days', 'partial_coverage_days'] as $field) {
+            $this->list($data[$field], 90);
+            foreach ($data[$field] as $day) {
+                $this->date($day);
+            }
+            if (count($data[$field]) !== count(array_unique($data[$field]))) {
+                throw $this->invalidResponse();
+            }
+        }
+        $this->list($data['warnings'], 20);
+        foreach ($data['warnings'] as $warning) {
+            $this->oneOf($warning, ['incomplete_current_day', 'duplicate_timestamps', 'insufficient_data']);
+        }
+
+        return $data;
+    }
+
+    private function latestReadingValue(stdClass $value): array
+    {
+        $data = $this->objectFields($value, ['kind', 'measurement', 'recorded_date']);
+        $this->literal($data['kind'], 'latest_reading');
+        $this->oneOf($data['measurement'], ['blood_pressure', 'blood_glucose']);
+        $this->date($data['recorded_date']);
+
+        return $data;
+    }
+
+    private function findingValue(stdClass $value): array
+    {
+        $data = $this->objectFields($value, ['kind', 'code']);
+        $this->literal($data['kind'], 'finding');
+        $this->oneOf($data['code'], [
+            'no_readings', 'data_insufficient', 'period_complete', 'comparison_unavailable', 'latest_reading_unavailable',
+        ]);
+
+        return $data;
+    }
+
+    private function objectFields(mixed $value, array $required, array $optional = []): array
+    {
+        if (! $value instanceof stdClass) {
+            throw $this->invalidResponse();
+        }
+
+        $properties = get_object_vars($value);
+        if (array_diff($required, array_keys($properties)) !== []
+            || array_diff(array_keys($properties), [...$required, ...$optional]) !== []) {
+            throw $this->invalidResponse();
+        }
+
+        return $properties;
+    }
+
+    private function list(mixed $value, int $maximum): void
+    {
+        if (! is_array($value) || ! array_is_list($value) || count($value) > $maximum) {
+            throw $this->invalidResponse();
+        }
+    }
+
+    private function integer(mixed $value, int $minimum, int $maximum): void
+    {
+        if (! is_int($value) || $value < $minimum || $value > $maximum) {
+            throw $this->invalidResponse();
+        }
+    }
+
+    private function decimal(mixed $value): void
+    {
+        if (! is_string($value) || strlen($value) > 20 || preg_match(self::DECIMAL_PATTERN, $value) !== 1) {
+            throw $this->invalidResponse();
+        }
+    }
+
+    private function date(mixed $value): void
+    {
+        if (! is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value) !== 1) {
+            throw $this->invalidResponse();
+        }
+
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+        $errors = \DateTimeImmutable::getLastErrors();
+        if ($date === false || $date->format('Y-m-d') !== $value
+            || ($errors !== false && ($errors['warning_count'] > 0 || $errors['error_count'] > 0))) {
+            throw $this->invalidResponse();
+        }
+    }
+
+    private function textLength(string $value): int
+    {
+        return function_exists('mb_strlen') ? mb_strlen($value, 'UTF-8') : strlen($value);
+    }
+
+    private function literal(mixed $value, string $expected): void
+    {
+        if ($value !== $expected) {
+            throw $this->invalidResponse();
+        }
+    }
+
+    private function oneOf(mixed $value, array $allowed): void
+    {
+        if (! is_string($value) || ! in_array($value, $allowed, true)) {
+            throw $this->invalidResponse();
+        }
+    }
+
+    private function nullable(mixed $value, callable $validate): void
+    {
+        if ($value !== null) {
+            $validate($value);
+        }
+    }
+
+    private function invalidResponse(): RuntimeException
+    {
+        return new RuntimeException('Assistant service returned an invalid response.');
+    }
+}
