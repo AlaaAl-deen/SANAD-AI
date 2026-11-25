@@ -19,7 +19,9 @@ _FACT_ID = r"^f_[0-9a-f]{8}$"
 _DECIMAL = r"^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?$"
 FactId = Annotated[str, StringConstraints(pattern=_FACT_ID, max_length=32)]
 DecimalText = Annotated[str, StringConstraints(pattern=_DECIMAL, max_length=20)]
-FactUnit = Literal["mmHg", "mg/dL", "mmol/L", "%", "days"]
+FactUnit = Literal["mmHg", "mg/dL", "mmol/L", "bpm", "%", "days"]
+CountMetric = Literal["bp_reading_count", "glucose_reading_count"]
+MeasurementMetric = Literal["systolic", "diastolic", "pulse", "blood_glucose"]
 
 
 class StrictModel(BaseModel):
@@ -81,11 +83,13 @@ GENERATION_FACT_TYPES = frozenset(
 
 class CountValue(StrictModel):
     kind: Literal["count"]
+    metric: CountMetric
     value: StrictInt = Field(ge=0, le=1_000_000)
 
 
 class StatisticValue(StrictModel):
     kind: Literal["statistic"]
+    metric: MeasurementMetric
     status: Literal["complete", "partial", "insufficient_data"]
     reading_count: StrictInt = Field(ge=0, le=1_000_000)
     mean: DecimalText | None = None
@@ -102,6 +106,7 @@ class StatisticValue(StrictModel):
 
 class TrendValue(StrictModel):
     kind: Literal["trend"]
+    metric: MeasurementMetric
     status: Literal["complete", "insufficient_data", "not_requested"]
     direction: Literal["increasing", "decreasing", "stable"] | None = None
     delta: DecimalText | None = None
@@ -120,6 +125,7 @@ class TrendValue(StrictModel):
 
 class ComparisonValue(StrictModel):
     kind: Literal["comparison"]
+    metric: MeasurementMetric
     status: Literal["complete", "partial", "insufficient_data"]
     current_value: DecimalText | None = None
     comparison_value: DecimalText | None = None

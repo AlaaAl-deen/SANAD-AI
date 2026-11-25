@@ -8,6 +8,7 @@ from pydantic import TypeAdapter, ValidationError
 from app.assistant.prompts import build_provider_request
 from app.assistant.schemas import (
     AssistantErrorCategory,
+    AssistantResponse,
     AssistantRequest,
     AssistantStatus,
     ConversationIntent,
@@ -32,7 +33,7 @@ def fact(fact_id="f_00000001"):
     return {
         "fact_id": fact_id,
         "fact_type": "reading_count",
-        "value": {"kind": "count", "value": 4},
+        "value": {"kind": "count", "metric": "bp_reading_count", "value": 4},
     }
 
 
@@ -122,7 +123,7 @@ def test_duplicate_and_malformed_fact_ids_are_rejected():
 
 def test_fact_values_are_typed_and_cannot_contain_raw_readings_or_identity():
     with pytest.raises(ValidationError):
-        validate_request(payload(facts=[{**fact(), "value": {"kind": "count", "value": True}}]))
+        validate_request(payload(facts=[{**fact(), "value": {"kind": "count", "metric": "bp_reading_count", "value": True}}]))
     with pytest.raises(ValidationError):
         validate_request(payload(facts=[{**fact(), "patient_name": "synthetic name"}]))
     with pytest.raises(ValidationError):
@@ -144,12 +145,28 @@ def test_fact_values_are_typed_and_cannot_contain_raw_readings_or_identity():
         )
 
 
+def test_response_contract_preserves_metric_identity():
+    response = AssistantResponse.model_validate_json(
+        json.dumps({
+            "request_id": REQUEST_ID,
+            "status": "completed",
+            "language": "ar",
+            "facts": [fact()],
+            "explanation": "يتضمن الملخص أربع قراءات مسجلة.",
+            "referenced_fact_ids": ["f_00000001"],
+        })
+    )
+
+    assert response.facts[0].value.metric == "bp_reading_count"
+
+
 def test_numeric_facts_require_a_bounded_unit_and_decimal_value():
     statistic = {
         "fact_id": "f_00000003",
         "fact_type": "statistic",
         "value": {
             "kind": "statistic",
+            "metric": "systolic",
             "status": "complete",
             "reading_count": 4,
             "mean": "120.50",
@@ -173,6 +190,152 @@ def test_numeric_facts_require_a_bounded_unit_and_decimal_value():
                         "value": {**statistic["value"], "reading_count": 1},
                     }
                 ]
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("fact_type", "kind", "metric", "value", "unit"),
+    [
+        ("reading_count", "count", "bp_reading_count", {"value": 4}, None),
+        ("reading_count", "count", "glucose_reading_count", {"value": 4}, None),
+        ("statistic", "statistic", "systolic", {"status": "complete", "reading_count": 2, "mean": "120.00"}, "mmHg"),
+        ("statistic", "statistic", "diastolic", {"status": "complete", "reading_count": 2, "mean": "80.00"}, "mmHg"),
+        ("statistic", "statistic", "pulse", {"status": "complete", "reading_count": 2, "mean": "72.00"}, "bpm"),
+        ("statistic", "statistic", "blood_glucose", {"status": "complete", "reading_count": 2, "mean": "5.50"}, "mmol/L"),
+        ("trend", "trend", "systolic", {"status": "complete", "direction": "increasing", "delta": "2.00", "current_count": 2, "comparison_count": 2}, "mmHg"),
+        ("trend", "trend", "diastolic", {"status": "complete", "direction": "decreasing", "delta": "-1.00", "current_count": 2, "comparison_count": 2}, "mmHg"),
+        ("trend", "trend", "pulse", {"status": "complete", "direction": "stable", "delta": "0.00", "current_count": 2, "comparison_count": 2}, "bpm"),
+        ("trend", "trend", "blood_glucose", {"status": "complete", "direction": "increasing", "delta": "0.50", "current_count": 2, "comparison_count": 2}, "mmol/L"),
+        ("comparison", "comparison", "systolic", {"status": "complete", "current_value": "120.00", "comparison_value": "118.00", "current_count": 2, "comparison_count": 2}, "mmHg"),
+        ("comparison", "comparison", "diastolic", {"status": "complete", "current_value": "80.00", "comparison_value": "81.00", "current_count": 2, "comparison_count": 2}, "mmHg"),
+        ("comparison", "comparison", "pulse", {"status": "complete", "current_value": "72.00", "comparison_value": "70.00", "current_count": 2, "comparison_count": 2}, "bpm"),
+        ("comparison", "comparison", "blood_glucose", {"status": "complete", "current_value": "5.50", "comparison_value": "5.00", "current_count": 2, "comparison_count": 2}, "mmol/L"),
+    ],
+)
+def test_quantitative_fact_variants_accept_allowlisted_metric_identity(
+    fact_type, kind, metric, value, unit
+):
+    quantitative_fact = {
+        "fact_id": "f_00000002",
+        "fact_type": fact_type,
+        "value": {"kind": kind, "metric": metric, **value},
+    }
+    if unit is not None:
+        quantitative_fact["unit"] = unit
+
+    parsed = validate_request(payload(facts=[quantitative_fact]))
+
+    assert parsed.facts[0].value.metric == metric
+
+
+@pytest.mark.parametrize(
+    ("fact_type", "kind", "metric", "value"),
+    [
+        ("reading_count", "count", "unknown_count", {"value": 1}),
+        ("statistic", "statistic", "oxygen_saturation", {"status": "complete", "reading_count": 2, "mean": "98.00"}),
+        ("trend", "trend", "oxygen_saturation", {"status": "complete", "direction": "stable", "delta": "0.00", "current_count": 2, "comparison_count": 2}),
+        ("comparison", "comparison", "oxygen_saturation", {"status": "complete", "current_value": "72.00", "current_count": 2}),
+    ],
+)
+def test_quantitative_facts_reject_invalid_or_missing_metric_identity(
+    fact_type, kind, metric, value
+):
+    structured_value = {"kind": kind, **value}
+    if metric is not None:
+        structured_value["metric"] = metric
+    with pytest.raises(ValidationError):
+        validate_request(
+            payload(
+                facts=[{
+                    "fact_id": "f_00000002",
+                    "fact_type": fact_type,
+                    "value": structured_value,
+                    "unit": "mmol/L",
+                }]
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("fact_type", "kind", "value", "unit"),
+    [
+        ("reading_count", "count", {"metric": "bp_reading_count", "value": 1}, None),
+        ("statistic", "statistic", {"metric": "systolic", "status": "complete", "reading_count": 2, "mean": "120.00"}, "mmHg"),
+        ("trend", "trend", {"metric": "pulse", "status": "complete", "direction": "stable", "delta": "0.00", "current_count": 2, "comparison_count": 2}, "bpm"),
+        ("comparison", "comparison", {"metric": "blood_glucose", "status": "complete", "current_value": "5.00", "current_count": 2}, "mmol/L"),
+    ],
+)
+def test_quantitative_fact_variants_require_metric_identity(fact_type, kind, value, unit):
+    fact_without_metric = {
+        "fact_id": "f_00000002",
+        "fact_type": fact_type,
+        "value": {
+            "kind": kind,
+            **{key: item for key, item in value.items() if key != "metric"},
+        },
+    }
+    if unit is not None:
+        fact_without_metric["unit"] = unit
+    with pytest.raises(ValidationError):
+        validate_request(payload(facts=[fact_without_metric]))
+
+
+def test_metric_identity_is_required_and_cannot_be_inferred_from_id_or_unit():
+    ambiguous_statistic = {
+        "fact_id": "f_00000002",
+        "fact_type": "statistic",
+        "value": {
+            "kind": "statistic",
+            "status": "complete",
+            "reading_count": 2,
+            "mean": "120.00",
+        },
+        "unit": "mmHg",
+    }
+    with pytest.raises(ValidationError):
+        validate_request(payload(facts=[ambiguous_statistic]))
+
+
+def test_quality_and_finding_facts_keep_their_existing_explicit_semantics():
+    quality = {
+        "fact_id": "f_00000002",
+        "fact_type": "quality",
+        "value": {"kind": "quality", "warnings": ["insufficient_data"]},
+    }
+    finding = {
+        "fact_id": "f_00000003",
+        "fact_type": "finding",
+        "value": {"kind": "finding", "code": "no_readings"},
+    }
+
+    request = validate_request(payload(facts=[quality, finding]))
+
+    assert request.facts[0].value.kind == "quality"
+    assert request.facts[1].value.code == "no_readings"
+
+
+@pytest.mark.parametrize(
+    ("fact_type", "kind", "metric", "value"),
+    [
+        ("trend", "trend", "systolic", {"status": "complete", "direction": "stable", "delta": "0.00", "current_count": 1, "comparison_count": 2}),
+        ("trend", "trend", "systolic", {"status": "complete", "direction": "stable", "delta": "0.00", "current_count": 2, "comparison_count": 1}),
+        ("comparison", "comparison", "systolic", {"status": "complete", "current_value": "120.00", "current_count": 1}),
+        ("comparison", "comparison", "systolic", {"status": "complete", "comparison_value": "118.00", "comparison_count": 1}),
+    ],
+)
+def test_metric_identity_does_not_weaken_trend_or_comparison_sample_requirements(
+    fact_type, kind, metric, value
+):
+    with pytest.raises(ValidationError):
+        validate_request(
+            payload(
+                facts=[{
+                    "fact_id": "f_00000002",
+                    "fact_type": fact_type,
+                    "value": {"kind": kind, "metric": metric, **value},
+                    "unit": "mmHg",
+                }]
             )
         )
 
@@ -295,6 +458,10 @@ def test_prompt_instructions_are_provider_neutral_and_task_specific():
     assert "العربية الفصحى المبسطة" in provider_request.system_instruction
     assert "لا تشخّص" in provider_request.system_instruction
     assert "سكر الدم" in provider_request.task_input
+    assert '"metric_legend"' in provider_request.task_input
+    assert "systolic" in provider_request.task_input
+    assert "ضغط الدم الانقباضي" in provider_request.task_input
+    assert "لا تستنتج المقياس من الوحدة أو fact_id" in provider_request.system_instruction
     assert provider_request.output_schema is not None
 
 
@@ -310,6 +477,7 @@ def test_provider_boundary_has_explicit_fact_allowlist_and_no_question_field():
         "quality",
         "finding",
     }
+    assert "latest_reading" not in GENERATION_FACT_TYPES
     assert "question" not in provider_request.task_input
     assert "النطاق" in provider_request.task_input
     assert "f_00000001" in provider_request.task_input
