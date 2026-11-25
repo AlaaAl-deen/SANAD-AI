@@ -1,4 +1,14 @@
 import './bootstrap';
+import { initializeHealthReadingTimestampForms } from './health-data/reading-form.js';
+import { formatUtcDatabaseDateTime } from './health-data/timestamp-display.js';
+import { initializeAnalyticsControls } from './intelligence/analytics-controls.js';
+
+initializeHealthReadingTimestampForms();
+initializeAnalyticsControls();
+document.querySelectorAll('[data-health-utc-timestamp][data-utc-value]').forEach((element) => {
+    const formatted = formatUtcDatabaseDateTime(element.dataset.utcValue);
+    if (formatted) element.textContent = formatted;
+});
 
 const root = document.documentElement;
 const savedTheme = localStorage.getItem('sanad-theme');
