@@ -24,7 +24,11 @@ final class AssistantServiceClient
         'reading_count', 'statistic', 'trend', 'comparison', 'quality', 'latest_reading', 'finding',
     ];
 
-    private const FACT_UNITS = ['mmHg', 'mg/dL', 'mmol/L', '%', 'days'];
+    private const FACT_UNITS = ['mmHg', 'mg/dL', 'mmol/L', 'bpm', '%', 'days'];
+
+    private const COUNT_METRICS = ['bp_reading_count', 'glucose_reading_count'];
+
+    private const MEASUREMENT_METRICS = ['systolic', 'diastolic', 'pulse', 'blood_glucose'];
 
     private const ERROR_CATEGORIES = [
         'disabled', 'unavailable', 'timeout', 'invalid_output', 'insufficient_data', 'unsupported_input',
@@ -220,18 +224,20 @@ final class AssistantServiceClient
 
     private function countValue(stdClass $value): array
     {
-        $data = $this->objectFields($value, ['kind', 'value']);
+        $data = $this->objectFields($value, ['kind', 'metric', 'value']);
         $this->integer($data['value'], 0, 1_000_000);
         $this->literal($data['kind'], 'count');
+        $this->oneOf($data['metric'], self::COUNT_METRICS);
 
         return $data;
     }
 
     private function statisticValue(stdClass $value): array
     {
-        $data = $this->objectFields($value, ['kind', 'status', 'reading_count'], ['mean', 'minimum', 'maximum']);
+        $data = $this->objectFields($value, ['kind', 'metric', 'status', 'reading_count'], ['mean', 'minimum', 'maximum']);
         $data += ['mean' => null, 'minimum' => null, 'maximum' => null];
         $this->literal($data['kind'], 'statistic');
+        $this->oneOf($data['metric'], self::MEASUREMENT_METRICS);
         $this->oneOf($data['status'], ['complete', 'partial', 'insufficient_data']);
         $this->integer($data['reading_count'], 0, 1_000_000);
         foreach (['mean', 'minimum', 'maximum'] as $field) {
@@ -247,11 +253,12 @@ final class AssistantServiceClient
 
     private function trendValue(stdClass $value): array
     {
-        $data = $this->objectFields($value, ['kind', 'status'], [
+        $data = $this->objectFields($value, ['kind', 'metric', 'status'], [
             'direction', 'delta', 'percent_delta', 'current_count', 'comparison_count',
         ]);
         $data += ['direction' => null, 'delta' => null, 'percent_delta' => null, 'current_count' => null, 'comparison_count' => null];
         $this->literal($data['kind'], 'trend');
+        $this->oneOf($data['metric'], self::MEASUREMENT_METRICS);
         $this->oneOf($data['status'], ['complete', 'insufficient_data', 'not_requested']);
         $this->nullable($data['direction'], fn ($v) => $this->oneOf($v, ['increasing', 'decreasing', 'stable']));
         foreach (['delta', 'percent_delta'] as $field) {
@@ -270,7 +277,7 @@ final class AssistantServiceClient
 
     private function comparisonValue(stdClass $value): array
     {
-        $data = $this->objectFields($value, ['kind', 'status'], [
+        $data = $this->objectFields($value, ['kind', 'metric', 'status'], [
             'current_value', 'comparison_value', 'delta', 'direction', 'current_count', 'comparison_count',
         ]);
         $data += [
@@ -278,6 +285,7 @@ final class AssistantServiceClient
             'current_count' => null, 'comparison_count' => null,
         ];
         $this->literal($data['kind'], 'comparison');
+        $this->oneOf($data['metric'], self::MEASUREMENT_METRICS);
         $this->oneOf($data['status'], ['complete', 'partial', 'insufficient_data']);
         foreach (['current_value', 'comparison_value', 'delta'] as $field) {
             $this->nullable($data[$field], fn ($v) => $this->decimal($v));

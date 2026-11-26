@@ -64,14 +64,14 @@ class AssistantServiceClientTest extends TestCase
     {
         $response = $this->completedResponse();
         $response['explanation'] = ' ';
-        Http::fake(['*' => Http::response($response, 200)]);
+        $this->fakeResponse($response);
 
         $result = app(AssistantServiceClient::class)->respond($this->requestPayload());
 
         $this->assertSame(' ', $result['explanation']);
 
         $response['explanation'] = '';
-        Http::fake(['*' => Http::response($response, 200)]);
+        $this->fakeResponse($response);
         $this->assertInvalidResponse();
     }
 
@@ -103,15 +103,15 @@ class AssistantServiceClientTest extends TestCase
 
     public function test_invalid_json_and_malformed_response_are_rejected_safely(): void
     {
-        Http::fake(['*' => Http::response('private malformed body', 200)]);
+        $this->fakeResponse('private malformed body');
         $this->assertInvalidResponse();
 
-        Http::fake(['*' => Http::response(['request_id' => self::REQUEST_ID], 200)]);
+        $this->fakeResponse(['request_id' => self::REQUEST_ID]);
         $this->assertInvalidResponse();
 
         $unknownField = $this->completedResponse();
         $unknownField['provider_debug'] = 'private response detail';
-        Http::fake(['*' => Http::response($unknownField, 200)]);
+        $this->fakeResponse($unknownField);
         $this->assertInvalidResponse();
     }
 
@@ -119,24 +119,200 @@ class AssistantServiceClientTest extends TestCase
     {
         $response = $this->completedResponse();
         $response['facts'][0]['provider_field'] = 'unknown';
-        Http::fake(['*' => Http::response($response, 200)]);
+        $this->fakeResponse($response);
         $this->assertInvalidResponse();
 
         $response = $this->completedResponse();
         $response['referenced_fact_ids'] = ['f_deadbeef'];
-        Http::fake(['*' => Http::response($response, 200)]);
+        $this->fakeResponse($response);
         $this->assertInvalidResponse();
+    }
+
+    public function test_both_count_metrics_are_accepted_and_strictly_allowlisted(): void
+    {
+        foreach (['bp_reading_count', 'glucose_reading_count'] as $metric) {
+            $this->assertFactAccepted([
+                'fact_id' => 'f_1234abcd',
+                'fact_type' => 'reading_count',
+                'value' => ['kind' => 'count', 'metric' => $metric, 'value' => 4],
+                'unit' => null,
+            ]);
+        }
+
+        $this->assertFactRejected([
+            'fact_id' => 'f_1234abcd',
+            'fact_type' => 'reading_count',
+            'value' => ['kind' => 'count', 'metric' => 'unknown_count', 'value' => 4],
+            'unit' => null,
+        ]);
+    }
+
+    public function test_all_measurement_metrics_are_accepted_for_statistics_trends_and_comparisons(): void
+    {
+        $units = [
+            'systolic' => 'mmHg',
+            'diastolic' => 'mmHg',
+            'pulse' => 'bpm',
+            'blood_glucose' => 'mmol/L',
+        ];
+
+        foreach ($units as $metric => $unit) {
+            $this->assertFactAccepted([
+                'fact_id' => 'f_1234abcd',
+                'fact_type' => 'statistic',
+                'value' => [
+                    'kind' => 'statistic', 'metric' => $metric, 'status' => 'complete',
+                    'reading_count' => 2, 'mean' => '1.00', 'minimum' => null, 'maximum' => null,
+                ],
+                'unit' => $unit,
+            ]);
+            $this->assertFactAccepted([
+                'fact_id' => 'f_1234abcd',
+                'fact_type' => 'trend',
+                'value' => [
+                    'kind' => 'trend', 'metric' => $metric, 'status' => 'complete',
+                    'direction' => 'increasing', 'delta' => '1.00', 'percent_delta' => null,
+                    'current_count' => 2, 'comparison_count' => 2,
+                ],
+                'unit' => $unit,
+            ]);
+            $this->assertFactAccepted([
+                'fact_id' => 'f_1234abcd',
+                'fact_type' => 'comparison',
+                'value' => [
+                    'kind' => 'comparison', 'metric' => $metric, 'status' => 'complete',
+                    'current_value' => '2.00', 'comparison_value' => '1.00', 'delta' => '1.00',
+                    'direction' => 'increasing', 'current_count' => 2, 'comparison_count' => 2,
+                ],
+                'unit' => $unit,
+            ]);
+        }
+    }
+
+    public function test_invalid_and_cross_variant_metrics_are_rejected(): void
+    {
+        $invalidFacts = [
+            [
+                'fact_id' => 'f_1234abcd', 'fact_type' => 'statistic',
+                'value' => [
+                    'kind' => 'statistic', 'metric' => 'oxygen_saturation', 'status' => 'complete',
+                    'reading_count' => 2, 'mean' => '1.00',
+                ],
+                'unit' => 'mmHg',
+            ],
+            [
+                'fact_id' => 'f_1234abcd', 'fact_type' => 'statistic',
+                'value' => [
+                    'kind' => 'statistic', 'metric' => 'bp_reading_count', 'status' => 'complete',
+                    'reading_count' => 2, 'mean' => '1.00',
+                ],
+                'unit' => 'mmHg',
+            ],
+            [
+                'fact_id' => 'f_1234abcd', 'fact_type' => 'trend',
+                'value' => [
+                    'kind' => 'trend', 'metric' => 'glucose_reading_count', 'status' => 'complete',
+                    'direction' => 'stable', 'delta' => '0.00', 'current_count' => 2, 'comparison_count' => 2,
+                ],
+                'unit' => 'mmHg',
+            ],
+            [
+                'fact_id' => 'f_1234abcd', 'fact_type' => 'comparison',
+                'value' => [
+                    'kind' => 'comparison', 'metric' => 'glucose_reading_count', 'status' => 'complete',
+                    'current_value' => '1.00', 'current_count' => 2,
+                ],
+                'unit' => 'mmol/L',
+            ],
+            [
+                'fact_id' => 'f_1234abcd', 'fact_type' => 'reading_count',
+                'value' => ['kind' => 'count', 'metric' => 'systolic', 'value' => 4],
+                'unit' => null,
+            ],
+        ];
+
+        foreach ($invalidFacts as $fact) {
+            $this->assertFactRejected($fact);
+        }
+    }
+
+    public function test_missing_metric_is_rejected_for_each_quantitative_fact_variant(): void
+    {
+        $facts = [
+            [
+                'fact_id' => 'f_1234abcd', 'fact_type' => 'reading_count',
+                'value' => ['kind' => 'count', 'value' => 4], 'unit' => null,
+            ],
+            [
+                'fact_id' => 'f_1234abcd', 'fact_type' => 'statistic',
+                'value' => ['kind' => 'statistic', 'status' => 'complete', 'reading_count' => 2, 'mean' => '1.00'],
+                'unit' => 'mmHg',
+            ],
+            [
+                'fact_id' => 'f_1234abcd', 'fact_type' => 'trend',
+                'value' => [
+                    'kind' => 'trend', 'status' => 'complete', 'direction' => 'stable', 'delta' => '0.00',
+                    'current_count' => 2, 'comparison_count' => 2,
+                ],
+                'unit' => 'mmHg',
+            ],
+            [
+                'fact_id' => 'f_1234abcd', 'fact_type' => 'comparison',
+                'value' => ['kind' => 'comparison', 'status' => 'complete', 'current_value' => '1.00', 'current_count' => 2],
+                'unit' => 'mmHg',
+            ],
+        ];
+
+        foreach ($facts as $fact) {
+            $this->assertFactRejected($fact);
+        }
+    }
+
+    public function test_python_unit_allowlist_accepts_bpm_and_rejects_unknown_units(): void
+    {
+        $pulseFact = [
+            'fact_id' => 'f_1234abcd',
+            'fact_type' => 'statistic',
+            'value' => [
+                'kind' => 'statistic', 'metric' => 'pulse', 'status' => 'complete',
+                'reading_count' => 2, 'mean' => '72.00',
+            ],
+            'unit' => 'bpm',
+        ];
+        $this->assertFactAccepted($pulseFact);
+
+        $pulseFact['unit'] = 'beats_per_minute';
+        $this->assertFactRejected($pulseFact);
+    }
+
+    public function test_quality_and_finding_keep_existing_shape_and_reject_metric_fields(): void
+    {
+        $quality = [
+            'fact_id' => 'f_1234abcd', 'fact_type' => 'quality',
+            'value' => ['kind' => 'quality', 'warnings' => ['insufficient_data']], 'unit' => null,
+        ];
+        $finding = [
+            'fact_id' => 'f_1234abcd', 'fact_type' => 'finding',
+            'value' => ['kind' => 'finding', 'code' => 'no_readings'], 'unit' => null,
+        ];
+        $this->assertFactAccepted($quality);
+        $this->assertFactAccepted($finding);
+
+        $quality['value']['metric'] = 'blood_glucose';
+        $finding['value']['metric'] = 'blood_glucose';
+        $this->assertFactRejected($quality);
+        $this->assertFactRejected($finding);
     }
 
     public function test_mismatched_or_malformed_response_request_id_is_rejected(): void
     {
         $response = $this->completedResponse();
         $response['request_id'] = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-        Http::fake(['*' => Http::response($response, 200)]);
+        $this->fakeResponse($response);
         $this->assertInvalidResponse();
 
         $response['request_id'] = 'not-a-uuid';
-        Http::fake(['*' => Http::response($response, 200)]);
+        $this->fakeResponse($response);
         $this->assertInvalidResponse();
     }
 
@@ -250,6 +426,34 @@ class AssistantServiceClientTest extends TestCase
         $this->fail('Expected an invalid assistant response to be rejected.');
     }
 
+    /** @param array<string, mixed> $fact */
+    private function assertFactAccepted(array $fact): void
+    {
+        $response = $this->completedResponse();
+        $response['facts'] = [$fact];
+        $this->fakeResponse($response);
+
+        $result = app(AssistantServiceClient::class)->respond($this->requestPayload());
+
+        $this->assertSame($fact['fact_id'], $result['facts'][0]['fact_id']);
+    }
+
+    /** @param array<string, mixed> $fact */
+    private function assertFactRejected(array $fact): void
+    {
+        $response = $this->completedResponse();
+        $response['facts'] = [$fact];
+        $this->fakeResponse($response);
+        $this->assertInvalidResponse();
+    }
+
+    private function fakeResponse(mixed $response): void
+    {
+        Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::preventStrayRequests();
+        Http::fake(['*' => Http::response($response, 200)]);
+    }
+
     /** @return array<string, mixed> */
     private function requestPayload(): array
     {
@@ -261,7 +465,7 @@ class AssistantServiceClientTest extends TestCase
             'facts' => [[
                 'fact_id' => 'f_1234abcd',
                 'fact_type' => 'reading_count',
-                'value' => ['kind' => 'count', 'value' => 4],
+                'value' => ['kind' => 'count', 'metric' => 'bp_reading_count', 'value' => 4],
             ]],
         ];
     }
@@ -276,7 +480,7 @@ class AssistantServiceClientTest extends TestCase
             'facts' => [[
                 'fact_id' => 'f_1234abcd',
                 'fact_type' => 'reading_count',
-                'value' => ['kind' => 'count', 'value' => 4],
+                'value' => ['kind' => 'count', 'metric' => 'bp_reading_count', 'value' => 4],
                 'unit' => null,
             ]],
             'explanation' => 'يتضمن الملخص أربعة قياسات.',
