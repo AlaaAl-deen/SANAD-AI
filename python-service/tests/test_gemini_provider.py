@@ -7,7 +7,14 @@ import pytest
 
 from app.core.config import Settings
 from app.providers.base import ProviderError, ProviderErrorCategory, ProviderRequest
-from app.providers.gemini_provider import GeminiProvider
+from app.providers.gemini_provider import (
+    GeminiProvider,
+    _log_sdk_failure,
+    _safe_api_version,
+    _safe_backend_type,
+    _safe_base_url_is_default,
+    _safe_provider_error_reason,
+)
 
 
 class FakeModels:
@@ -175,11 +182,87 @@ class ServerError(Exception):
         super().__init__("raw server response must not escape")
 
 
+def sdk_metadata_client(*, vertexai=False, api_version="v1beta", base_url="https://generativelanguage.googleapis.com/"):
+    api_client = SimpleNamespace(
+        vertexai=vertexai,
+        _http_options=SimpleNamespace(api_version=api_version, base_url=base_url),
+    )
+    return SimpleNamespace(_api_client=api_client)
+
+
+@pytest.mark.parametrize(
+    ("vertexai", "expected"),
+    [(False, "gemini_developer_api"), (True, "vertex_ai"), (None, "unknown")],
+)
+def test_safe_backend_classification(vertexai, expected):
+    client = sdk_metadata_client(vertexai=vertexai)
+    assert _safe_backend_type(client) == expected
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [("v1", "v1"), ("v1beta", "v1beta"), ("v1beta1", "v1beta1"), ("private-version", "unknown"), (None, "unknown")],
+)
+def test_safe_api_version_allowlist(version, expected):
+    assert _safe_api_version(sdk_metadata_client(api_version=version)) == expected
+
+
+def test_safe_default_and_custom_base_url_detection_never_returns_url():
+    default_url = "https://generativelanguage.googleapis.com/"
+    private_custom_url = "https://user:private-token@proxy.invalid/private-path"
+
+    assert _safe_base_url_is_default(sdk_metadata_client(base_url=default_url)) is True
+    custom_result = _safe_base_url_is_default(sdk_metadata_client(base_url=private_custom_url))
+    assert custom_result is False
+    assert private_custom_url not in repr(custom_result)
+    assert _safe_base_url_is_default(sdk_metadata_client(vertexai=None)) == "unknown"
+    assert _safe_base_url_is_default(None) == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [("NOT_FOUND", "not_found"), ("INVALID_ARGUMENT", "invalid_argument"), ("private-reason", "unknown"), (None, "unknown")],
+)
+def test_safe_provider_error_reason_allowlist(status, expected):
+    error = SimpleNamespace(status=status)
+    assert _safe_provider_error_reason(error) == expected
+
+
+def test_sdk_failure_log_contains_only_allowlisted_metadata(caplog, monkeypatch):
+    private_custom_url = "https://user:private-token@proxy.invalid/private-path"
+    raw_message = "raw exception text containing private-token"
+    raw_details = "raw response body with health data"
+    error = ClientError(404)
+    error.status = "NOT_FOUND"
+    error.details = {"message": raw_details, "reason": "arbitrary-untrusted-reason"}
+    error.args = (raw_message,)
+    logger = logging.getLogger("sanad_ai")
+    monkeypatch.setattr(logger, "propagate", True)
+    client = sdk_metadata_client(vertexai=False, api_version="v1beta", base_url=private_custom_url)
+
+    with caplog.at_level(logging.WARNING, logger="sanad_ai"):
+        _log_sdk_failure(client, error, 404)
+
+    record = next(record for record in caplog.records if "gemini.sdk_failure" in record.getMessage())
+    message = record.getMessage()
+    assert '"backend_type":"gemini_developer_api"' in message
+    assert '"api_version":"v1beta"' in message
+    assert '"base_url_is_default":false' in message
+    assert '"provider_http_status":404' in message
+    assert '"provider_error_reason":"not_found"' in message
+    assert private_custom_url not in message
+    assert "private-token" not in message
+    assert raw_message not in message
+    assert raw_details not in message
+    assert "arbitrary-untrusted-reason" not in message
+
+
 @pytest.mark.parametrize(
     ("error", "category", "retryable"),
     [
         (ClientError(401), ProviderErrorCategory.CONFIGURATION, False),
         (ClientError(403), ProviderErrorCategory.CONFIGURATION, False),
+        (ClientError(404), ProviderErrorCategory.UNKNOWN, False),
         (ClientError(408), ProviderErrorCategory.TIMEOUT, True),
         (ClientError(429), ProviderErrorCategory.RATE_LIMITED, True),
         (ServerError(500), ProviderErrorCategory.UNAVAILABLE, True),
@@ -198,6 +281,7 @@ async def test_sdk_errors_are_normalized_without_raw_exception_text(error, categ
 
     assert raised.value.category is category
     assert raised.value.retryable is retryable
+    assert raised.value.http_status == error.code
     assert str(raised.value) == raised.value.code
     assert "sensitive provider detail" not in str(raised.value)
     assert "raw server response" not in str(raised.value)

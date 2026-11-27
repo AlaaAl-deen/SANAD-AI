@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import re
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.core.config import Settings
 from app.providers.base import (
@@ -48,6 +50,25 @@ _SCHEMA_KEYWORDS = {
     "oneOf",
 }
 _TYPE_NAMES = {"object", "array", "string", "number", "integer", "boolean", "null"}
+_SAFE_API_VERSIONS = frozenset({"v1", "v1beta", "v1beta1"})
+_SAFE_PROVIDER_ERROR_REASONS = {
+    "ABORTED": "aborted",
+    "ALREADY_EXISTS": "already_exists",
+    "CANCELLED": "cancelled",
+    "DEADLINE_EXCEEDED": "deadline_exceeded",
+    "FAILED_PRECONDITION": "failed_precondition",
+    "INTERNAL": "internal",
+    "INVALID_ARGUMENT": "invalid_argument",
+    "NOT_FOUND": "not_found",
+    "OUT_OF_RANGE": "out_of_range",
+    "PERMISSION_DENIED": "permission_denied",
+    "RESOURCE_EXHAUSTED": "resource_exhausted",
+    "UNAUTHENTICATED": "unauthenticated",
+    "UNAVAILABLE": "unavailable",
+}
+_DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/"
+_logger = logging.getLogger("sanad_ai")
+_MISSING = object()
 
 
 class GeminiProvider(TextGenerationProvider):
@@ -103,19 +124,27 @@ class GeminiProvider(TextGenerationProvider):
                     contents=request.task_input,
                     config=config,
                 )
-        except TimeoutError:
+        except TimeoutError as exc:
+            _log_sdk_failure(self._sdk_client, exc, None)
             raise ProviderError(ProviderErrorCategory.TIMEOUT, retryable=True) from None
         except asyncio.CancelledError:
             # Let caller cancellation propagate; asyncio.timeout cancels and waits
             # for the in-flight SDK coroutine rather than detaching a task.
             raise
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            _log_sdk_failure(self._sdk_client, exc, None)
             if request.output_schema is not None:
                 raise ProviderError(ProviderErrorCategory.UNSUPPORTED_CAPABILITY) from None
             raise ProviderError(ProviderErrorCategory.UNKNOWN) from None
         except Exception as exc:
             category, retryable = _normalize_sdk_error(exc, has_schema=request.output_schema is not None)
-            raise ProviderError(category, retryable=retryable) from None
+            normalized = ProviderError(category, retryable=retryable)
+            status = _safe_sdk_http_status(exc)
+            _log_sdk_failure(self._sdk_client, exc, status)
+            if status is not None:
+                # Diagnostic metadata only; do not attach the SDK error itself.
+                normalized.http_status = status
+            raise normalized from None
 
         try:
             text = getattr(response, "text", None)
@@ -149,7 +178,7 @@ class GeminiProvider(TextGenerationProvider):
             raise ProviderError(ProviderErrorCategory.INVALID_RESPONSE) from None
         latency_ms = max(0, round((time.perf_counter() - started) * 1000))
         try:
-            return ProviderResult(
+            result = ProviderResult(
                 content=content,
                 provider="gemini",
                 model=self._settings.gemini_model,
@@ -161,6 +190,7 @@ class GeminiProvider(TextGenerationProvider):
             )
         except (TypeError, ValueError):
             raise ProviderError(ProviderErrorCategory.INVALID_RESPONSE) from None
+        return result
 
     async def aclose(self) -> None:
         """Close the SDK's asynchronous client when this adapter is retired."""
@@ -180,12 +210,7 @@ def _normalize_sdk_error(
     if isinstance(error, TimeoutError) or _is_sdk_transport_error(error, "timeout"):
         return ProviderErrorCategory.TIMEOUT, True
 
-    if _is_sdk_api_error(error, names):
-        status = getattr(error, "code", None)
-        if not isinstance(status, int) or isinstance(status, bool):
-            status = getattr(error, "status_code", None)
-    else:
-        status = None
+    status = _safe_sdk_http_status(error, names=names)
 
     if isinstance(status, int) and not isinstance(status, bool):
         if status in {401, 403}:
@@ -204,6 +229,105 @@ def _normalize_sdk_error(
     if _is_sdk_transport_error(error, "unavailable"):
         return ProviderErrorCategory.UNAVAILABLE, True
     return ProviderErrorCategory.UNKNOWN, False
+
+
+def _safe_sdk_http_status(error: Exception, *, names: set[str] | None = None) -> int | None:
+    """Return only a valid HTTP status from a recognized SDK API error."""
+    mro_names = names if names is not None else {cls.__name__ for cls in type(error).__mro__}
+    if not _is_sdk_api_error(error, mro_names):
+        return None
+
+    status = getattr(error, "code", None)
+    if not isinstance(status, int) or isinstance(status, bool):
+        status = getattr(error, "status_code", None)
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+        return status
+    return None
+
+
+def _safe_attribute(value: Any, name: str) -> Any:
+    try:
+        return getattr(value, name, _MISSING)
+    except Exception:
+        return _MISSING
+
+
+def _safe_backend_type(sdk_client: Any | None) -> str:
+    api_client = _safe_attribute(sdk_client, "_api_client")
+    vertexai = _safe_attribute(api_client, "vertexai")
+    if vertexai is True:
+        # The SDK combines its enterprise and legacy Vertex selectors into this flag.
+        return "vertex_ai"
+    if vertexai is False:
+        return "gemini_developer_api"
+    return "unknown"
+
+
+def _safe_api_version(sdk_client: Any | None) -> str:
+    api_client = _safe_attribute(sdk_client, "_api_client")
+    http_options = _safe_attribute(api_client, "_http_options")
+    version = _safe_attribute(http_options, "api_version")
+    return version if isinstance(version, str) and version in _SAFE_API_VERSIONS else "unknown"
+
+
+def _safe_base_url_is_default(sdk_client: Any | None) -> bool | str:
+    api_client = _safe_attribute(sdk_client, "_api_client")
+    vertexai = _safe_attribute(api_client, "vertexai")
+    http_options = _safe_attribute(api_client, "_http_options")
+    base_url = _safe_attribute(http_options, "base_url")
+    if not isinstance(base_url, str) or vertexai not in (True, False):
+        return "unknown"
+    try:
+        parsed = urlsplit(base_url)
+        port = parsed.port
+    except (TypeError, ValueError):
+        return "unknown"
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in ("", "/")
+        or port not in (None, 443)
+        or parsed.hostname is None
+    ):
+        return False
+    hostname = parsed.hostname.lower()
+    if not vertexai:
+        return base_url == _DEFAULT_GEMINI_BASE_URL
+    return bool(
+        hostname == "aiplatform.googleapis.com"
+        or re.fullmatch(r"[a-z0-9-]+-aiplatform\.googleapis\.com", hostname)
+        or re.fullmatch(r"aiplatform\.[a-z0-9-]+\.rep\.googleapis\.com", hostname)
+    )
+
+
+def _safe_provider_error_reason(error: Exception) -> str:
+    status = _safe_attribute(error, "status")
+    if not isinstance(status, str):
+        return "unknown"
+    return _SAFE_PROVIDER_ERROR_REASONS.get(status, "unknown")
+
+
+def _log_sdk_failure(
+    sdk_client: Any | None,
+    error: Exception,
+    http_status: int | None,
+) -> None:
+    try:
+        metadata = {
+            "event": "gemini.sdk_failure",
+            "backend_type": _safe_backend_type(sdk_client),
+            "api_version": _safe_api_version(sdk_client),
+            "base_url_is_default": _safe_base_url_is_default(sdk_client),
+            "provider_http_status": http_status,
+            "provider_error_reason": _safe_provider_error_reason(error),
+        }
+        _logger.warning("gemini.sdk_failure %s", json.dumps(metadata, separators=(",", ":")))
+    except Exception:
+        # Temporary metadata diagnostics must never change provider behavior.
+        pass
 
 
 def _is_sdk_api_error(error: Exception, mro_names: set[str]) -> bool:

@@ -6,6 +6,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI
 
 from app.assistant.service import AssistantService
+from app.assistant.planner import AssistantPlanner
 from app.api.v1.router import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import install_error_handlers
@@ -26,10 +27,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_logging(settings.log_level)
     app.state.text_generation_provider = None
     app.state.assistant_service = None
+    app.state.assistant_planner = None
     try:
         provider = create_provider(settings, provider_factories=provider_factories)
         app.state.text_generation_provider = provider
         app.state.assistant_service = AssistantService(provider, enabled=settings.ai_enabled)
+        app.state.assistant_planner = AssistantPlanner(provider, enabled=settings.ai_enabled)
         yield
     finally:
         try:
@@ -42,6 +45,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             app.state.text_generation_provider = None
             app.state.assistant_service = None
+            app.state.assistant_planner = None
 
 
 def create_app(
@@ -69,6 +73,7 @@ def create_app(
     application.state.provider_factories = provider_factories
     application.state.text_generation_provider = None
     application.state.assistant_service = None
+    application.state.assistant_planner = None
     application.add_middleware(AnalyticsRequestResourceProtectionMiddleware)
     # Registered after resource protection so authentication rejects requests before body parsing.
     application.add_middleware(ServiceApiKeyMiddleware, api_key=settings.service_api_key)

@@ -43,6 +43,9 @@ class ExplanationScope(StrEnum):
     BLOOD_GLUCOSE = "blood_glucose"
     TRENDS = "trends"
     DATA_QUALITY = "data_quality"
+    MEDICATION_SCHEDULE = "medication_schedule"
+    DOSE_ADHERENCE = "dose_adherence"
+    MEDICATION_REMINDERS = "medication_reminders"
 
 
 class AssistantErrorCategory(StrEnum):
@@ -67,6 +70,11 @@ class FactKind(StrEnum):
     QUALITY = "quality"
     LATEST_READING = "latest_reading"
     FINDING = "finding"
+    READING_SET = "reading_set"
+    READING = "reading"
+    MEDICATION_SCHEDULE = "medication_schedule"
+    DOSE_OCCURRENCE = "dose_occurrence"
+    MEDICATION_REMINDER = "medication_reminder"
 
 
 GENERATION_FACT_TYPES = frozenset(
@@ -77,6 +85,16 @@ GENERATION_FACT_TYPES = frozenset(
         FactKind.COMPARISON,
         FactKind.QUALITY,
         FactKind.FINDING,
+    }
+)
+
+DIRECT_CONVERSATION_FACT_TYPES = frozenset(
+    {
+        FactKind.READING,
+        FactKind.READING_SET,
+        FactKind.MEDICATION_SCHEDULE,
+        FactKind.DOSE_OCCURRENCE,
+        FactKind.MEDICATION_REMINDER,
     }
 )
 
@@ -171,8 +189,6 @@ class QualityValue(StrictModel):
 
 
 class LatestReadingValue(StrictModel):
-    """Identifies the latest-record date without transmitting a raw measurement."""
-
     kind: Literal["latest_reading"]
     measurement: Literal["blood_pressure", "blood_glucose"]
     recorded_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$", max_length=10)
@@ -180,6 +196,66 @@ class LatestReadingValue(StrictModel):
     @model_validator(mode="after")
     def validate_recorded_date(self) -> "LatestReadingValue":
         date.fromisoformat(self.recorded_date)
+        return self
+
+
+class IndividualReadingValue(StrictModel):
+    kind: Literal["reading"]
+    measurement: Literal["blood_pressure", "blood_glucose"]
+    systolic: StrictInt | None = Field(default=None, ge=1, le=500)
+    diastolic: StrictInt | None = Field(default=None, ge=1, le=500)
+    pulse: StrictInt | None = Field(default=None, ge=1, le=500)
+    glucose_value: DecimalText | None = None
+    unit: Literal["mmHg", "mg/dL", "mmol/L"]
+    measured_at: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$", max_length=32)
+
+    @model_validator(mode="after")
+    def validate_reading(self) -> "IndividualReadingValue":
+        if self.measurement == "blood_pressure":
+            if self.systolic is None or self.diastolic is None or self.glucose_value is not None or self.unit != "mmHg":
+                raise ValueError("invalid blood pressure reading")
+        elif self.glucose_value is None or self.systolic is not None or self.diastolic is not None or self.pulse is not None or self.unit not in {"mg/dL", "mmol/L"}:
+            raise ValueError("invalid glucose reading")
+        from datetime import datetime
+        datetime.fromisoformat(self.measured_at.replace("Z", "+00:00"))
+        return self
+
+
+class ReadingRecord(StrictModel):
+    measurement: Literal["blood_pressure", "blood_glucose"]
+    systolic: StrictInt | None = Field(default=None, ge=1, le=500)
+    diastolic: StrictInt | None = Field(default=None, ge=1, le=500)
+    pulse: StrictInt | None = Field(default=None, ge=1, le=500)
+    glucose_value: DecimalText | None = None
+    unit: Literal["mmHg", "mg/dL", "mmol/L"]
+    measured_at: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$", max_length=32)
+
+    @model_validator(mode="after")
+    def validate_measurement(self) -> "ReadingRecord":
+        if self.measurement == "blood_pressure":
+            valid = self.systolic is not None and self.diastolic is not None and self.glucose_value is None and self.unit == "mmHg"
+        else:
+            valid = self.glucose_value is not None and self.systolic is None and self.diastolic is None and self.pulse is None and self.unit in {"mg/dL", "mmol/L"}
+        if not valid:
+            raise ValueError("reading fields do not match measurement")
+        from datetime import datetime
+        datetime.fromisoformat(self.measured_at.replace("Z", "+00:00"))
+        return self
+
+
+class ReadingSetValue(StrictModel):
+    kind: Literal["reading_set"]
+    measurement: Literal["blood_pressure", "blood_glucose"]
+    readings: list[ReadingRecord] = Field(max_length=10)
+    total_count: StrictInt = Field(ge=0, le=1_000_000)
+    truncated: bool
+
+    @model_validator(mode="after")
+    def validate_count(self) -> "ReadingSetValue":
+        if len(self.readings) > self.total_count or self.truncated != (self.total_count > len(self.readings)):
+            raise ValueError("reading set count is inconsistent")
+        if any(row.measurement != self.measurement for row in self.readings):
+            raise ValueError("reading set measurement mismatch")
         return self
 
 
@@ -191,11 +267,48 @@ class FindingValue(StrictModel):
         "period_complete",
         "comparison_unavailable",
         "latest_reading_unavailable",
+        "no_medications", "no_schedules", "no_occurrences_in_period", "no_reminders_in_period", "unavailable",
     ]
 
 
+class MedicationScheduleValue(StrictModel):
+    kind: Literal["medication_schedule"]
+    medication_name: str = Field(min_length=1, max_length=200)
+    status: Literal["ACTIVE"]
+    frequency_type: str = Field(min_length=1, max_length=40)
+    frequency_interval: StrictInt | None = Field(default=None, ge=1, le=8760)
+    scheduled_times: list[str] = Field(max_length=24)
+    scheduled_days: list[str] = Field(max_length=7)
+    timezone: str = Field(min_length=1, max_length=64)
+    medication_start_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    medication_end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    effective_start_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    effective_end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+class DoseOccurrenceValue(StrictModel):
+    kind: Literal["dose_occurrence"]
+    medication_name: str | None = Field(default=None, min_length=1, max_length=200)
+    scheduled_at: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+    timezone: str = Field(min_length=1, max_length=64)
+    status: Literal["SCHEDULED", "DUE", "MISSED", "TAKEN", "TAKEN_LATE", "SKIPPED"]
+    actual_intake_at: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+    taken_recorded_at: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+    skipped_at: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+    missed_at: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+class MedicationReminderValue(StrictModel):
+    kind: Literal["medication_reminder"]
+    reminder_type: Literal["BEFORE_DOSE", "DOSE_DUE", "DOSE_MISSED"]
+    reminder_status: Literal["PENDING", "SENT", "FAILED", "EXHAUSTED", "SUPPRESSED"]
+    scheduled_for: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+    sent_at: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+    related_occurrence_status: Literal["SCHEDULED", "DUE", "MISSED", "TAKEN", "TAKEN_LATE", "SKIPPED"] | None = None
+
+
 FactValue: TypeAlias = Annotated[
-    CountValue | StatisticValue | TrendValue | ComparisonValue | QualityValue | LatestReadingValue | FindingValue,
+    CountValue | StatisticValue | TrendValue | ComparisonValue | QualityValue | LatestReadingValue | IndividualReadingValue | ReadingSetValue | FindingValue | MedicationScheduleValue | DoseOccurrenceValue | MedicationReminderValue,
     Field(discriminator="kind"),
 ]
 
@@ -207,7 +320,9 @@ class AssistantFact(StrictModel):
     """
 
     fact_id: FactId
-    fact_type: FactKind
+    # FastAPI parses JSON into Python values before validation. Permit enum
+    # values as strings for this wire field while keeping the model strict.
+    fact_type: FactKind = Field(strict=False)
     value: FactValue
     unit: FactUnit | None = None
 
@@ -221,6 +336,11 @@ class AssistantFact(StrictModel):
             FactKind.QUALITY: "quality",
             FactKind.LATEST_READING: "latest_reading",
             FactKind.FINDING: "finding",
+            FactKind.READING_SET: "reading_set",
+            FactKind.READING: "reading",
+            FactKind.MEDICATION_SCHEDULE: "medication_schedule",
+            FactKind.DOSE_OCCURRENCE: "dose_occurrence",
+            FactKind.MEDICATION_REMINDER: "medication_reminder",
         }[self.fact_type]
         if self.value.kind != expected:
             raise ValueError("fact_type must match the structured value")
@@ -246,6 +366,8 @@ class AssistantContext(StrictModel):
     period: Literal["7d", "30d", "90d", "custom"] | None = None
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
     as_of: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", max_length=10)
+    start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", max_length=10)
+    end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", max_length=10)
 
     @model_validator(mode="after")
     def validate_calendar_context(self) -> "AssistantContext":
@@ -256,6 +378,12 @@ class AssistantContext(StrictModel):
                 raise ValueError("timezone must be an available IANA zone") from exc
         if self.as_of is not None:
             date.fromisoformat(self.as_of)
+        if (self.start_date is None) != (self.end_date is None):
+            raise ValueError("context dates must be supplied together")
+        if self.start_date is not None:
+            date.fromisoformat(self.start_date); date.fromisoformat(self.end_date)
+            if self.end_date < self.start_date:
+                raise ValueError("context date range is invalid")
         return self
 
 
@@ -279,13 +407,54 @@ class SummaryRequest(AssistantRequestBase):
 
 class DetailedExplanationRequest(AssistantRequestBase):
     request_type: Literal["detailed_explanation"]
-    scope: ExplanationScope
+    # FastAPI validates JSON-decoded Python values; accept the enum's wire string
+    # while retaining the closed enum allowlist.
+    scope: ExplanationScope = Field(strict=False)
 
 
 class ConversationRequest(AssistantRequestBase):
     request_type: Literal["conversation"]
-    intent: ConversationIntent
-    scope: ExplanationScope
+    intent: ConversationIntent = Field(strict=False)
+    scope: ExplanationScope = Field(strict=False)
+    question: str | None = Field(default=None, min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def require_direct_question(self) -> "ConversationRequest":
+        if self.intent is ConversationIntent.DIRECT_QUERY and self.question is None:
+            raise ValueError("direct queries require the original question")
+        if self.intent is not ConversationIntent.DIRECT_QUERY and self.question is not None:
+            raise ValueError("questions are only accepted for direct queries")
+        return self
+
+
+class AssistantPlanRequest(StrictModel):
+    request_id: str = Field(pattern=_REQUEST_ID.pattern, max_length=36)
+    question: str = Field(min_length=1, max_length=1000)
+    context: AssistantContext
+
+
+class AssistantQueryPlan(StrictModel):
+    status: Literal["planned", "ambiguous", "unsupported"]
+    query_type: Literal["latest_reading", "period_readings", "statistics", "medication_list", "medication_schedule", "dose_occurrence_history", "upcoming_occurrences", "medication_reminder_status"] | None = None
+    metric: Literal["blood_pressure", "blood_glucose"] | None = None
+    start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+    @model_validator(mode="after")
+    def validate_plan(self) -> "AssistantQueryPlan":
+        if self.status == "planned":
+            if self.query_type is None or ((self.start_date is None) != (self.end_date is None)):
+                raise ValueError("planned query requires type and paired dates")
+            health_query = self.query_type in {"latest_reading", "period_readings", "statistics"}
+            if health_query != (self.metric is not None):
+                raise ValueError("health queries require a metric and medication queries forbid it")
+            if self.start_date and self.end_date:
+                start, end = date.fromisoformat(self.start_date), date.fromisoformat(self.end_date)
+                if end < start or (end - start).days > 89:
+                    raise ValueError("invalid date range")
+        elif any(value is not None for value in (self.query_type, self.metric, self.start_date, self.end_date)):
+            raise ValueError("non-planned responses cannot contain retrieval details")
+        return self
 
 
 AssistantRequest: TypeAlias = Annotated[

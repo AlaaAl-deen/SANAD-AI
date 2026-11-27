@@ -1,4 +1,5 @@
 import logging
+from collections import Counter
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -7,6 +8,50 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger("sanad_ai")
+
+_ENUM_ERROR_TYPES = frozenset({"enum"})
+_MISSING_ERROR_TYPES = frozenset({"missing"})
+_TYPE_ERROR_TYPES = frozenset({"string_type"})
+
+
+def _fact_type_error_category(error_type: object) -> str:
+    """Map known Pydantic error identifiers to fixed, safe log categories."""
+    if not isinstance(error_type, str):
+        return "other_validation_error"
+    if error_type in _ENUM_ERROR_TYPES:
+        return "enum_validation_error"
+    if error_type in _MISSING_ERROR_TYPES:
+        return "missing_field_error"
+    if error_type in _TYPE_ERROR_TYPES:
+        return "type_validation_error"
+
+    return "other_validation_error"
+
+
+def _log_fact_type_validation_errors(exc: RequestValidationError) -> None:
+    """Log fixed categories for fact_type errors without exposing request data."""
+    try:
+        counts: Counter[str] = Counter()
+        for error in exc.errors():
+            if not isinstance(error, dict):
+                continue
+            location = error.get("loc")
+            if (
+                isinstance(location, (tuple, list))
+                and location
+                and location[-1] == "fact_type"
+            ):
+                counts[_fact_type_error_category(error.get("type"))] += 1
+
+        for category, count in sorted(counts.items()):
+            logger.warning(
+                "assistant.validation.fact_type category=%s error_count=%d",
+                category,
+                count,
+            )
+    except Exception:
+        # Diagnostic logging must not change the existing 422 response behavior.
+        return
 
 
 class ServiceError(Exception):
@@ -44,6 +89,7 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        _log_fact_type_validation_errors(exc)
         # Expose field locations and error kinds only; never echo rejected values.
         details = [
             {"location": list(error.get("loc", ())), "type": error.get("type", "invalid")}

@@ -13,6 +13,31 @@ class AnalyticsReadingRepository
 {
     public const MAX_READINGS_PER_SET = 10_000;
 
+    /** @return array{readings: list<Model>, total_count: int} */
+    public function assistantPeriod(string $metric, int $patientProfileId, DateTimeImmutable $start, DateTimeImmutable $end): array
+    {
+        $model = $metric === 'blood_pressure' ? BloodPressureReading::class : BloodGlucoseReading::class;
+        $query = $model::query()->where('patient_id', $patientProfileId)->where('timestamp_status', 'resolved')
+            // SQLite stores these DATETIME values as text in the test suite. Keep
+            // date-only query boundaries at second precision so equality at the
+            // start is included and equality at the exclusive end is excluded.
+            ->where('measured_at', '>=', $start->format('Y-m-d H:i:s'))->where('measured_at', '<', $end->format('Y-m-d H:i:s'));
+        $total = (clone $query)->count();
+        $columns = $metric === 'blood_pressure' ? ['systolic','diastolic','pulse','unit','measured_at','timestamp_status'] : ['value','unit','measured_at','timestamp_status'];
+        $rows = $query->select($columns)->orderBy('measured_at')->orderBy('id')->limit(10)->get()->all();
+        return ['readings' => $rows, 'total_count' => $total];
+    }
+
+    public function assistantLatest(string $metric, int $patientProfileId, ?DateTimeImmutable $start, ?DateTimeImmutable $end): ?Model
+    {
+        $model = $metric === 'blood_pressure' ? BloodPressureReading::class : BloodGlucoseReading::class;
+        $columns = $metric === 'blood_pressure' ? ['systolic','diastolic','pulse','unit','measured_at','timestamp_status'] : ['value','unit','measured_at','timestamp_status'];
+        $query = $model::query()->select($columns)->where('patient_id', $patientProfileId)->where('timestamp_status', 'resolved');
+        if ($start !== null) $query->where('measured_at', '>=', $start->format('Y-m-d H:i:s'));
+        if ($end !== null) $query->where('measured_at', '<', $end->format('Y-m-d H:i:s'));
+        return $query->orderByDesc('measured_at')->orderByDesc('id')->limit(1)->first();
+    }
+
     /** @return list<Model> */
     public function bloodPressure(int $patientProfileId, DateTimeImmutable $startUtc, DateTimeImmutable $endUtc): array
     {

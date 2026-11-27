@@ -7,8 +7,10 @@ import json
 from app.assistant.schemas import (
     AssistantRequest,
     ConversationRequest,
+    DIRECT_CONVERSATION_FACT_TYPES,
     DetailedExplanationRequest,
     ExplanationScope,
+    FactKind,
     GENERATION_FACT_TYPES,
     MAX_ASSISTANT_FACTS,
     SummaryRequest,
@@ -22,8 +24,20 @@ _SCOPE_LABELS = {
     ExplanationScope.BLOOD_GLUCOSE: "سكر الدم",
     ExplanationScope.TRENDS: "الاتجاهات",
     ExplanationScope.DATA_QUALITY: "جودة البيانات",
+    ExplanationScope.MEDICATION_SCHEDULE: "قائمة الأدوية وجداولها",
+    ExplanationScope.DOSE_ADHERENCE: "سجل الجرعات وحالتها ومواعيدها القادمة",
+    ExplanationScope.MEDICATION_REMINDERS: "حالة تذكيرات الأدوية",
 }
+_MEDICATION_SAFETY_RULES = (
+    " تعليمات الأدوية: اشرح فقط ما تثبته الحقائق المقدمة. ميّز بين هوية الدواء وجدوله وبين تناول الجرعة فعلياً. "
+    "حالة الجرعة تؤخذ من حقيقة dose_occurrence وحدها؛ لا تستنتج TAKEN من reminder_status=SENT. "
+    "غياب حقيقة dose_occurrence لا يثبت أي حالة للجرعة. reminder_status=PENDING لا يثبت أن التذكير أُرسل، "
+    "وreminder_status=FAILED لا يعني أن الجرعة فائتة. لا تخترع دواءً أو جرعة أو جدولاً أو طريق إعطاء أو حالة. "
+    "اذكر البيانات غير المتاحة أو غير المكتملة بوضوح. لا تقدم تشخيصاً أو توصية علاجية ولا توصي بتغيير الدواء أو الجرعة أو التوقيت؛ "
+    "وجّه المستخدم إلى مختص الرعاية الصحية للقرارات أو التغييرات الدوائية."
+)
 _CONVERSATION_TEMPLATES = {
+    "direct_query": "أجب عن سؤال المستخدم باستخدام الحقائق المقدمة فقط وباختصار. اذكر وقت القياس والوحدة. إذا احتاجت الإجابة عرض عدة قراءات فنسقها في قائمة موجزة. إذا كانت المجموعة مبتورة فأفصح عن ذلك.",
     "analytics_explanation": "اشرح المؤشرات والنتائج التحليلية المقدمة فقط.",
     "period_comparison": "اشرح المقارنة بين الفترتين اعتماداً على حقائق المقارنة المقدمة فقط.",
     "data_quality": "اشرح مؤشرات جودة البيانات والنقص الظاهر في الحقائق المقدمة فقط.",
@@ -55,7 +69,9 @@ _OUTPUT_SCHEMA = {
 
 def build_provider_request(request: AssistantRequest) -> ProviderRequest:
     """Select a task-specific instruction and serialize only allowlisted data."""
-    if any(fact.fact_type not in GENERATION_FACT_TYPES for fact in request.facts):
+    direct = isinstance(request, ConversationRequest) and request.intent.value == "direct_query"
+    allowed_types = GENERATION_FACT_TYPES | (DIRECT_CONVERSATION_FACT_TYPES if direct else set())
+    if any(fact.fact_type not in allowed_types for fact in request.facts):
         raise ValueError("request contains a non-generation fact type")
     if isinstance(request, SummaryRequest):
         task = "قدّم ملخص رعاية موجزاً استناداً إلى الحقائق المقدمة."
@@ -64,8 +80,17 @@ def build_provider_request(request: AssistantRequest) -> ProviderRequest:
     elif isinstance(request, ConversationRequest):
         template = _CONVERSATION_TEMPLATES.get(request.intent.value)
         if template is None:
-            raise ValueError("direct queries are handled by Laravel")
+            raise ValueError("unsupported conversation intent")
         task = f"{template} النطاق: {_SCOPE_LABELS[request.scope]}."
+        if direct and any(
+            fact.fact_type in {
+                FactKind.MEDICATION_SCHEDULE,
+                FactKind.DOSE_OCCURRENCE,
+                FactKind.MEDICATION_REMINDER,
+            }
+            for fact in request.facts
+        ):
+            task = f"{task}{_MEDICATION_SAFETY_RULES}"
     else:  # Defensive if callers bypass the request contract.
         raise TypeError("unsupported assistant request")
 
@@ -74,6 +99,8 @@ def build_provider_request(request: AssistantRequest) -> ProviderRequest:
         "context": request.context.model_dump(mode="json", exclude_none=True),
         "facts": [fact.model_dump(mode="json", exclude_none=True) for fact in request.facts],
     }
+    if isinstance(request, ConversationRequest) and request.intent.value == "direct_query":
+        supplied["user_question_untrusted"] = request.question
     return ProviderRequest(
         system_instruction=_SAFETY_RULES,
         task_input=f"{task}\nالبيانات الموثوقة لهذا الطلب:\n{json.dumps(supplied, ensure_ascii=False, separators=(',', ':'))}",

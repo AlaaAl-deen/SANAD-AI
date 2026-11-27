@@ -42,7 +42,7 @@
         @endif
 
         @if ($navigationContext->canViewHealthData)
-            <section class="patient-workspace-analytics" aria-labelledby="patient-workspace-analytics-heading" data-analytics-controls data-analytics-endpoint="{{ route('api.v1.intelligence.analytics.analyze', ['patientProfile' => $patientProfileId]) }}" aria-busy="false">
+            <section class="patient-workspace-analytics" aria-labelledby="patient-workspace-analytics-heading" data-analytics-controls data-analytics-endpoint="{{ route('api.v1.intelligence.analytics.report', ['patientProfile' => $patientProfileId]) }}" aria-busy="false">
                 <header class="patient-workspace-analytics-heading">
                     <div>
                         <p class="patient-workspace-kicker">ملخص صحي</p>
@@ -199,9 +199,60 @@
                         </div>
                     </header>
                     <p class="patient-workspace-smart-summary-state" data-smart-summary-empty role="status">لا يتوفر ملخص حتى الآن.</p>
-                    <p class="patient-workspace-smart-summary-state" data-smart-summary-loading role="status" hidden>جارٍ إعداد الملخص الذكي…</p>
-                    <p class="patient-workspace-smart-summary-state patient-workspace-smart-summary-state--error" data-smart-summary-error role="alert" hidden>تعذر إعداد الملخص الذكي. حاول مرة أخرى لاحقاً.</p>
+                    <p class="patient-workspace-smart-summary-state" data-smart-summary-loading role="status" aria-live="polite" hidden>جارٍ إعداد الملخص الذكي…</p>
+                    <p class="patient-workspace-smart-summary-state patient-workspace-smart-summary-state--error" data-smart-summary-error role="alert" hidden>تعذر إعداد الملخص الذكي حالياً. يرجى المحاولة لاحقاً.</p>
+                    <div class="patient-workspace-smart-summary-completed" data-smart-summary-completed dir="rtl" aria-live="polite" hidden>
+                        <div class="patient-workspace-smart-summary-explanation" data-smart-summary-explanation dir="rtl"></div>
+                        <section class="patient-workspace-smart-summary-references" data-smart-summary-references aria-labelledby="analytics-smart-summary-facts-heading" hidden>
+                            <h5 id="analytics-smart-summary-facts-heading">حقائق استند إليها الملخص</h5>
+                            <ul class="patient-workspace-smart-summary-facts" data-smart-summary-facts></ul>
+                        </section>
+                    </div>
                 </section>
+            </section>
+        @endif
+
+        @if ($navigationContext->canViewHealthData || $navigationContext->canViewMedications || $navigationContext->canViewAdherence)
+            <section
+                class="patient-workspace-assistant"
+                aria-labelledby="patient-assistant-heading"
+                data-assistant-conversation
+                data-assistant-endpoint="{{ route('api.v1.intelligence.assistant.conversation', ['patientProfile' => $patientProfileId]) }}"
+                data-patient-profile-id="{{ $patientProfileId }}"
+                aria-busy="false"
+                dir="rtl"
+            >
+                <header class="patient-workspace-assistant-heading">
+                    <span class="patient-workspace-assistant-icon" aria-hidden="true">✦</span>
+                    <div>
+                        <p class="patient-workspace-assistant-kicker">مساعد سند الذكي</p>
+                        <h3 id="patient-assistant-heading">اسأل عن الرعاية الصحية</h3>
+                        <p>يمكنك السؤال عن القراءات الصحية أو جدول الدواء أو سجل الجرعات والتذكيرات المتاحة لهذا الملف.</p>
+                    </div>
+                </header>
+
+                <div class="patient-workspace-assistant-conversation" data-assistant-messages role="log" aria-live="polite" aria-relevant="additions text">
+                    <p class="patient-workspace-assistant-empty" data-assistant-empty>اكتب سؤالك لبدء المحادثة. تبقى الرسائل ظاهرة خلال وجودك في هذه الصفحة فقط.</p>
+                </div>
+                <p class="patient-workspace-assistant-loading" data-assistant-loading role="status" aria-live="polite" hidden>جارٍ إعداد الإجابة…</p>
+                <p class="patient-workspace-assistant-error" data-assistant-error role="alert" aria-live="assertive" hidden></p>
+
+                <form class="patient-workspace-assistant-form" data-assistant-form>
+                    <label for="patient-assistant-question">سؤالك</label>
+                    <textarea
+                        id="patient-assistant-question"
+                        name="message"
+                        rows="3"
+                        maxlength="1000"
+                        required
+                        placeholder="مثال: ما آخر قراءة لضغط الدم؟"
+                        data-assistant-input
+                    ></textarea>
+                    <div class="patient-workspace-assistant-actions">
+                        <p>يعتمد المساعد على المعلومات المتاحة والمصرح بها لهذا الملف.</p>
+                        <button class="button button-primary" type="submit" data-assistant-submit>إرسال السؤال</button>
+                    </div>
+                </form>
             </section>
         @endif
     </section>

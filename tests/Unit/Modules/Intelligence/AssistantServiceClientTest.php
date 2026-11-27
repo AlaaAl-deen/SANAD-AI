@@ -7,6 +7,8 @@ use App\Modules\Intelligence\Services\AssistantServiceClient;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Mockery;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -45,6 +47,80 @@ class AssistantServiceClientTest extends TestCase
             && $request->hasHeader('X-Service-API-Key', self::API_KEY)
             && $request->data() === $payload
         );
+    }
+
+    public function test_planner_posts_only_question_and_calendar_context_to_the_dedicated_endpoint(): void
+    {
+        $payload = ['request_id'=>self::REQUEST_ID,'question'=>'ما آخر قراءة ضغط؟','context'=>['timezone'=>'Asia/Aden','as_of'=>'2026-11-27']];
+        $plan = ['status'=>'planned','query_type'=>'latest_reading','metric'=>'blood_pressure','start_date'=>null,'end_date'=>null];
+        Http::fake(['*' => Http::response($plan,200)]);
+        $this->assertSame($plan,app(AssistantServiceClient::class)->plan($payload));
+        Http::assertSent(static fn (Request $request): bool =>
+            $request->url()===self::BASE_URL.'/api/v1/assistant/plan'
+            && $request->hasHeader('X-Service-API-Key',self::API_KEY)
+            && $request->data()===$payload
+            && ! array_key_exists('patient_id',$request->data())
+        );
+    }
+
+    public function test_planner_client_rejects_unexpected_response_fields(): void
+    {
+        Http::fake(['*' => Http::response(['status'=>'planned','query_type'=>'latest_reading','metric'=>'blood_glucose','start_date'=>null,'end_date'=>null,'debug'=>'unexpected'],200)]);
+        try { app(AssistantServiceClient::class)->plan(['request_id'=>self::REQUEST_ID,'question'=>'سؤال','context'=>[]]); $this->fail('Invalid plan was accepted.'); }
+        catch (RuntimeException $exception) { $this->assertSame('Assistant service returned an invalid response.',$exception->getMessage()); }
+    }
+
+    public function test_planner_client_accepts_medication_plan_with_null_metric(): void
+    {
+        $plan = ['status'=>'planned','query_type'=>'dose_occurrence_history','metric'=>null,'start_date'=>'2026-11-01','end_date'=>'2026-11-07'];
+        Http::fake(['*' => Http::response($plan,200)]);
+        $this->assertSame($plan, app(AssistantServiceClient::class)->plan(['request_id'=>self::REQUEST_ID,'question'=>'ماذا سجلت للدواء؟','context'=>[]]));
+    }
+
+    public function test_medication_fact_variants_are_strictly_validated(): void
+    {
+        $facts = [
+            ['fact_id'=>'f_1234abcd','fact_type'=>'medication_schedule','value'=>['kind'=>'medication_schedule','medication_name'=>'دواء','status'=>'ACTIVE','frequency_type'=>'daily','frequency_interval'=>null,'scheduled_times'=>['08:00'],'scheduled_days'=>[],'timezone'=>'Asia/Aden','medication_start_date'=>'2026-01-01','medication_end_date'=>null,'effective_start_date'=>'2026-01-01','effective_end_date'=>null],'unit'=>null],
+            ['fact_id'=>'f_2345abcd','fact_type'=>'dose_occurrence','value'=>['kind'=>'dose_occurrence','medication_name'=>null,'scheduled_at'=>'2026-01-01T05:00:00Z','timezone'=>'Asia/Aden','status'=>'TAKEN','actual_intake_at'=>null,'taken_recorded_at'=>null,'skipped_at'=>null,'missed_at'=>null],'unit'=>null],
+            ['fact_id'=>'f_3456abcd','fact_type'=>'medication_reminder','value'=>['kind'=>'medication_reminder','reminder_type'=>'DOSE_DUE','reminder_status'=>'SENT','scheduled_for'=>'2026-01-01T05:00:00Z','sent_at'=>null,'related_occurrence_status'=>'DUE'],'unit'=>null],
+        ];
+        $currentBody = '';
+        Http::fake(static function () use (&$currentBody) {
+            return Http::response($currentBody, 200, ['Content-Type' => 'application/json']);
+        });
+
+        foreach ($facts as $index=>$fact) {
+            $response=$this->completedResponse(); $response['facts']=[$fact]; $response['referenced_fact_ids']=[$fact['fact_id']];
+            $currentBody = json_encode($response, JSON_THROW_ON_ERROR);
+            $this->assertSame($fact,app(AssistantServiceClient::class)->respond($this->requestPayload())['facts'][0]);
+            foreach (['missing','extra','enum','kind','reference'] as $case) {
+                $bad=$response;
+                if($case==='missing') unset($bad['facts'][0]['value'][match($index){0=>'status',1=>'timezone',default=>'scheduled_for'}]);
+                if($case==='extra') $bad['facts'][0]['value']['unexpected']='x';
+                if($case==='enum') $bad['facts'][0]['value'][$index===0?'status':($index===1?'status':'reminder_type')]='UNKNOWN';
+                if($case==='kind') $bad['facts'][0]['value']['kind']='finding';
+                if($case==='reference') $bad['referenced_fact_ids']=['f_deadbeef'];
+                $currentBody = json_encode($bad, JSON_THROW_ON_ERROR);
+                $this->assertInvalidResponse("$index/$case");
+            }
+        }
+    }
+
+    public function test_medication_schedule_rejects_each_missing_required_field_and_accepts_null_optionals(): void
+    {
+        $fact=['fact_id'=>'f_1234abcd','fact_type'=>'medication_schedule','value'=>['kind'=>'medication_schedule','medication_name'=>'دواء','status'=>'ACTIVE','frequency_type'=>'daily','frequency_interval'=>null,'scheduled_times'=>['08:00'],'scheduled_days'=>[],'timezone'=>'Asia/Aden','medication_start_date'=>'2026-01-01','medication_end_date'=>null,'effective_start_date'=>'2026-01-01','effective_end_date'=>null],'unit'=>null];
+        $required=['kind','medication_name','status','frequency_type','frequency_interval','scheduled_times','scheduled_days','timezone','medication_start_date','medication_end_date','effective_start_date','effective_end_date'];
+        $currentBody = '';
+        Http::fake(static function () use (&$currentBody) {
+            return Http::response($currentBody, 200, ['Content-Type' => 'application/json']);
+        });
+        foreach($required as $field){
+            $response=$this->completedResponse(); $response['facts']=[$fact]; $response['referenced_fact_ids']=[$fact['fact_id']]; unset($response['facts'][0]['value'][$field]);
+            $currentBody = json_encode($response, JSON_THROW_ON_ERROR); $this->assertInvalidResponse("missing schedule field: $field");
+        }
+        $response=$this->completedResponse(); $response['facts']=[$fact]; $response['referenced_fact_ids']=[$fact['fact_id']];
+        $currentBody = json_encode($response, JSON_THROW_ON_ERROR);
+        $this->assertSame($fact,app(AssistantServiceClient::class)->respond($this->requestPayload())['facts'][0]);
     }
 
     public function test_assistant_level_error_in_http_200_is_preserved_as_an_error_response(): void
@@ -99,6 +175,91 @@ class AssistantServiceClientTest extends TestCase
 
         $this->assertSame('Assistant service request failed.', $exception->getMessage());
         $this->assertStringNotContainsString('private upstream detail', $exception->getMessage());
+    }
+
+    public function test_unknown_validation_error_type_keeps_only_its_safe_location(): void
+    {
+        $unknownType = 'private_pydantic_error_type';
+        $this->assertValidationDiagnosticsLogged([
+            ['location' => ['body', 'facts', 0, 'value', 'metric'], 'type' => $unknownType],
+        ], 'unknown_error_type', [
+            ['location' => ['body', 'facts', 0, 'value', 'metric'], 'type' => 'unknown'],
+        ], [$unknownType]);
+    }
+
+    public function test_python_comparison_fields_and_union_discriminator_paths_are_allowed(): void
+    {
+        $locations = [
+            ['body', 'facts', 0, 'value', 'comparison', 'current_value'],
+            ['body', 'facts', 0, 'value', 'comparison', 'comparison_value'],
+            ['body', 'summary', 'facts', 0, 'fact_id'],
+            ['body', 'detailed_explanation', 'scope'],
+            ['body', 'conversation', 'intent'],
+        ];
+        foreach ([
+            'count', 'statistic', 'trend', 'comparison', 'quality', 'latest_reading', 'finding',
+        ] as $tag) {
+            $locations[] = ['body', 'facts', 0, 'value', $tag, 'kind'];
+        }
+
+        $details = array_map(
+            static fn (array $location): array => ['location' => $location, 'type' => 'missing'],
+            $locations,
+        );
+        $expectedErrors = array_map(
+            static fn (array $location): array => ['location' => $location, 'type' => 'missing'],
+            $locations,
+        );
+
+        $this->assertValidationDiagnosticsLogged($details, null, $expectedErrors);
+    }
+
+    public function test_unknown_location_segment_is_not_logged_and_other_entries_are_preserved(): void
+    {
+        $unknownLocation = 'private_unrecognized_field';
+        $this->assertValidationDiagnosticsLogged([
+            ['location' => ['body', $unknownLocation], 'type' => 'missing'],
+            ['location' => ['body', 'facts', 1, 'value'], 'type' => 'literal_error'],
+        ], 'unknown_location_segment', [
+            ['location' => ['body', 'facts', 1, 'value'], 'type' => 'literal_error'],
+        ], [$unknownLocation]);
+    }
+
+    public function test_mixed_known_and_unknown_types_preserve_only_safe_diagnostics(): void
+    {
+        $unknownType = 'private_pydantic_error_type';
+        $rejectedValue = 'synthetic_sensitive_fact_value';
+        $this->assertValidationDiagnosticsLogged([
+            ['location' => ['body', 'facts', 0, 'metric'], 'type' => 'literal_error'],
+            ['location' => ['body', 'facts', 1, 'value'], 'type' => $unknownType, 'input' => $rejectedValue],
+        ], 'unknown_error_type', [
+            ['location' => ['body', 'facts', 0, 'metric'], 'type' => 'literal_error'],
+            ['location' => ['body', 'facts', 1, 'value'], 'type' => 'unknown'],
+        ], [$unknownType, $rejectedValue]);
+    }
+
+    public function test_validation_diagnostic_entry_limit_is_enforced(): void
+    {
+        $validEntry = ['location' => ['body', 'facts', 0], 'type' => 'missing'];
+        $entries = array_fill(0, 21, $validEntry);
+        $this->assertValidationDiagnosticsLogged(
+            $entries,
+            'diagnostic_limit_exceeded',
+            array_fill(0, 20, ['location' => ['body', 'facts', 0], 'type' => 'missing']),
+        );
+
+    }
+
+    public function test_validation_diagnostic_location_limit_is_enforced(): void
+    {
+        $validEntry = ['location' => ['body', 'facts', 0], 'type' => 'missing'];
+        $tooLongLocation = ['body', 'facts', 0, 'value', 'kind', 'metric', 'unit', 'status', 'reading_count', 'mean', 'minimum', 'maximum', 'direction'];
+        $this->assertValidationDiagnosticsLogged([
+            ['location' => $tooLongLocation, 'type' => 'missing'],
+            $validEntry,
+        ], 'diagnostic_limit_exceeded', [
+            ['location' => ['body', 'facts', 0], 'type' => 'missing'],
+        ]);
     }
 
     public function test_invalid_json_and_malformed_response_are_rejected_safely(): void
@@ -413,12 +574,12 @@ class AssistantServiceClientTest extends TestCase
         $this->fail('Expected the assistant service request to fail.');
     }
 
-    private function assertInvalidResponse(): void
+    private function assertInvalidResponse(string $case = 'invalid response'): void
     {
         try {
             app(AssistantServiceClient::class)->respond($this->requestPayload());
         } catch (RuntimeException $exception) {
-            $this->assertSame('Assistant service returned an invalid response.', $exception->getMessage());
+            $this->assertSame('Assistant service returned an invalid response.', $exception->getMessage(), $case);
 
             return;
         }
@@ -452,6 +613,43 @@ class AssistantServiceClientTest extends TestCase
         Http::swap(new \Illuminate\Http\Client\Factory());
         Http::preventStrayRequests();
         Http::fake(['*' => Http::response($response, 200)]);
+    }
+
+    /** @param list<array<string, mixed>> $details
+     *  @param list<array{location: list<string|int>, type: string}> $expectedErrors
+     *  @param list<string> $mustNotAppear
+     */
+    private function assertValidationDiagnosticsLogged(
+        array $details,
+        ?string $expectedCategory,
+        array $expectedErrors,
+        array $mustNotAppear = [],
+    ): void {
+        Log::spy();
+        Http::fake(['*' => Http::response([
+            'error' => ['code' => 'validation_error', 'details' => $details],
+        ], 422)]);
+
+        $exception = $this->assertRequestFailure();
+        $this->assertSame('Assistant service request failed.', $exception->getMessage());
+
+        $loggedContext = null;
+        Log::shouldHaveReceived('warning')->once()->with(
+            'intelligence.assistant.upstream_validation_failure',
+            Mockery::on(static function (array $context) use (&$loggedContext): bool {
+                $loggedContext = $context;
+
+                return true;
+            }),
+        );
+
+        $this->assertIsArray($loggedContext);
+        $this->assertSame($expectedCategory, $loggedContext['category'] ?? null);
+        $this->assertSame($expectedErrors, $loggedContext['validation_errors'] ?? null);
+        $serializedContext = json_encode($loggedContext, JSON_THROW_ON_ERROR);
+        foreach ($mustNotAppear as $untrustedValue) {
+            $this->assertStringNotContainsString($untrustedValue, $serializedContext);
+        }
     }
 
     /** @return array<string, mixed> */

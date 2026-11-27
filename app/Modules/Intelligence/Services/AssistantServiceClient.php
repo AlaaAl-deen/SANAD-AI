@@ -4,7 +4,9 @@ namespace App\Modules\Intelligence\Services;
 
 use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use JsonException;
 use RuntimeException;
 use stdClass;
@@ -21,7 +23,7 @@ final class AssistantServiceClient
     private const DECIMAL_PATTERN = '/^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?$/D';
 
     private const FACT_TYPES = [
-        'reading_count', 'statistic', 'trend', 'comparison', 'quality', 'latest_reading', 'finding',
+        'reading_count', 'statistic', 'trend', 'comparison', 'quality', 'latest_reading', 'reading', 'reading_set', 'finding', 'medication_schedule', 'dose_occurrence', 'medication_reminder',
     ];
 
     private const FACT_UNITS = ['mmHg', 'mg/dL', 'mmol/L', 'bpm', '%', 'days'];
@@ -32,6 +34,24 @@ final class AssistantServiceClient
 
     private const ERROR_CATEGORIES = [
         'disabled', 'unavailable', 'timeout', 'invalid_output', 'insufficient_data', 'unsupported_input',
+    ];
+
+    private const VALIDATION_LOCATION_FIELDS = [
+        'body', 'request_id', 'request_type', 'language', 'context', 'period', 'timezone', 'as_of',
+        'facts', 'fact_id', 'fact_type', 'value', 'kind', 'metric', 'unit', 'status', 'reading_count',
+        'mean', 'minimum', 'maximum', 'current_value', 'comparison_value', 'direction', 'delta', 'percent_delta', 'current_count',
+        'comparison_count', 'fully_missing_days', 'partial_coverage_days', 'warnings', 'measurement',
+        'recorded_date', 'code', 'scope', 'intent',
+        'summary', 'detailed_explanation', 'conversation',
+        'count', 'statistic', 'trend', 'comparison', 'quality', 'latest_reading', 'finding',
+    ];
+
+    private const VALIDATION_ERROR_TYPES = [
+        'missing', 'extra_forbidden', 'literal_error', 'string_pattern_mismatch', 'string_too_short',
+        'string_too_long', 'string_type', 'int_type', 'int_parsing', 'bool_type', 'float_type',
+        'float_parsing', 'list_type', 'dict_type', 'model_type', 'model_attributes_type', 'union_tag_invalid',
+        'union_tag_not_found', 'greater_than_equal', 'less_than_equal', 'too_long', 'too_short',
+        'value_error', 'date_from_datetime_parsing', 'date_parsing', 'enum', 'json_invalid',
     ];
 
     /**
@@ -65,6 +85,9 @@ final class AssistantServiceClient
         }
 
         if (! $response->successful()) {
+            if ($response->status() === 422) {
+                $this->logValidationFailure($response, $payload);
+            }
             throw new RuntimeException('Assistant service request failed.');
         }
 
@@ -75,6 +98,173 @@ final class AssistantServiceClient
         }
 
         return $this->validateResponse($decoded, $payload);
+    }
+
+    /** Planner sees only the user question and bounded calendar context. */
+    public function plan(array $payload): array
+    {
+        $apiKey = config('services.intelligence.api_key');
+        if (! is_string($apiKey) || $apiKey === '' || trim($apiKey) !== $apiKey) throw new AnalyticsConfigurationException('Assistant service request failed.');
+        try {
+            $response = Http::baseUrl($this->baseUrl(config('services.intelligence.base_url')))
+                ->connectTimeout((float) config('services.intelligence.connect_timeout', 2))
+                ->timeout((float) config('services.intelligence.request_timeout', 12))->acceptJson()->asJson()
+                ->withHeaders(['X-Service-API-Key'=>$apiKey])->post('/api/v1/assistant/plan', $payload);
+        } catch (ConnectionException) { throw new RuntimeException('Assistant service request failed.'); }
+        if (! $response->successful()) throw new RuntimeException('Assistant service request failed.');
+        $data = json_decode($response->body(), true);
+        if (! is_array($data) || array_diff(array_keys($data), ['status','query_type','metric','start_date','end_date']) !== []
+            || ! in_array($data['status'] ?? null, ['planned','ambiguous','unsupported'], true)) throw $this->invalidResponse();
+        if ($data['status'] !== 'planned') {
+            foreach (['query_type','metric','start_date','end_date'] as $field) {
+                if (($data[$field] ?? null) !== null) throw $this->invalidResponse();
+            }
+            return ['status'=>$data['status']];
+        }
+        foreach (['query_type','metric','start_date','end_date'] as $field) if (! array_key_exists($field, $data)) throw $this->invalidResponse();
+        $healthTypes = ['latest_reading','period_readings','statistics'];
+        $medicationTypes = ['medication_list','medication_schedule','dose_occurrence_history','upcoming_occurrences','medication_reminder_status'];
+        if (! in_array($data['query_type'], [...$healthTypes, ...$medicationTypes], true)
+            || (in_array($data['query_type'], $healthTypes, true)
+                ? ! in_array($data['metric'], ['blood_pressure','blood_glucose'], true)
+                : $data['metric'] !== null)) throw $this->invalidResponse();
+        if (($data['start_date'] === null) !== ($data['end_date'] === null)) throw $this->invalidResponse();
+        foreach (['start_date','end_date'] as $field) {
+            if ($data[$field] !== null) $this->date($data[$field]);
+        }
+        if ($data['start_date'] !== null) {
+            $start = new \DateTimeImmutable($data['start_date']); $end = new \DateTimeImmutable($data['end_date']);
+            if ($end < $start || (int) $start->diff($end)->format('%a') > 89) throw $this->invalidResponse();
+        }
+        return $data;
+    }
+
+    /** Log only bounded Pydantic field locations and error type identifiers. */
+    private function logValidationFailure(Response $response, array $payload): void
+    {
+        try {
+            $context = [
+                'event' => 'intelligence.assistant.upstream_validation_failure',
+                'http_status' => 422,
+            ];
+            $requestId = $payload['request_id'] ?? null;
+            if (is_string($requestId) && preg_match(self::UUID_PATTERN, $requestId) === 1) {
+                $context['request_id'] = $requestId;
+            }
+
+            $diagnostics = $this->validationDiagnostics($response);
+            if ($diagnostics['category'] !== null) {
+                $context['category'] = $diagnostics['category'];
+            }
+            if ($diagnostics['errors'] !== null && $diagnostics['errors'] !== []) {
+                $context['validation_errors'] = $diagnostics['errors'];
+            }
+
+            Log::warning('intelligence.assistant.upstream_validation_failure', $context);
+        } catch (\Throwable) {
+            // Diagnostics must never alter the existing safe failure behavior.
+        }
+    }
+
+    /** @return array{category: string|null, errors: list<array{location: list<string|int>, type: string}>|null} */
+    private function validationDiagnostics(Response $response): array
+    {
+        $decoded = json_decode($response->body(), true);
+        if (! is_array($decoded)) {
+            return $this->unrecognizedDiagnostics('invalid_diagnostic_structure');
+        }
+
+        if (isset($decoded['error'])) {
+            if (! is_array($decoded['error']) || ($decoded['error']['code'] ?? null) !== 'validation_error') {
+                return $this->unrecognizedDiagnostics('invalid_diagnostic_structure');
+            }
+            $details = $decoded['error']['details'] ?? null;
+        } else {
+            // Support FastAPI's standard RequestValidationError body as well.
+            $details = $decoded['detail'] ?? null;
+        }
+
+        if (! is_array($details) || ! array_is_list($details) || $details === []) {
+            return $this->unrecognizedDiagnostics('invalid_diagnostic_structure');
+        }
+        $diagnostics = [];
+        $category = count($details) > 20 ? 'diagnostic_limit_exceeded' : null;
+        foreach (array_slice($details, 0, 20) as $detail) {
+            if (! is_array($detail)) {
+                $category = $this->higherPriorityDiagnosticCategory($category, 'invalid_diagnostic_structure');
+                continue;
+            }
+
+            $location = $detail['location'] ?? $detail['loc'] ?? null;
+            $type = $detail['type'] ?? null;
+            if (! is_array($location) || ! array_is_list($location) || $location === []) {
+                $category = $this->higherPriorityDiagnosticCategory($category, 'invalid_diagnostic_structure');
+                continue;
+            }
+            if (count($location) > 12) {
+                $category = $this->higherPriorityDiagnosticCategory($category, 'diagnostic_limit_exceeded');
+                continue;
+            }
+
+            $locationIsValid = true;
+            foreach ($location as $part) {
+                if (is_int($part)) {
+                    if ($part < 0 || $part > 1_000_000) {
+                        $category = $this->higherPriorityDiagnosticCategory($category, 'diagnostic_limit_exceeded');
+                        $locationIsValid = false;
+                        break;
+                    }
+                } elseif (! is_string($part) || ! in_array($part, self::VALIDATION_LOCATION_FIELDS, true)) {
+                    $category = $this->higherPriorityDiagnosticCategory($category, 'unknown_location_segment');
+                    $locationIsValid = false;
+                    break;
+                }
+            }
+
+            if (! $locationIsValid) {
+                continue;
+            }
+
+            if (! is_string($type)) {
+                $category = $this->higherPriorityDiagnosticCategory($category, 'invalid_diagnostic_structure');
+                continue;
+            }
+
+            $typeIsKnown = in_array($type, self::VALIDATION_ERROR_TYPES, true);
+            if (! $typeIsKnown) {
+                $category = $this->higherPriorityDiagnosticCategory($category, 'unknown_error_type');
+            }
+
+            $diagnostics[] = ['location' => $location, 'type' => $typeIsKnown ? $type : 'unknown'];
+        }
+
+        return ['category' => $category, 'errors' => $diagnostics];
+    }
+
+    private function higherPriorityDiagnosticCategory(?string $current, string $candidate): string
+    {
+        $priority = [
+            'unknown_error_type' => 1,
+            'unknown_location_segment' => 2,
+            'invalid_diagnostic_structure' => 3,
+            'diagnostic_limit_exceeded' => 4,
+        ];
+
+        return $current === null || $priority[$candidate] > $priority[$current] ? $candidate : $current;
+    }
+
+    /** @return array{category: string, errors: null} */
+    private function unrecognizedDiagnostics(string $category): array
+    {
+        $safeCategories = [
+            'unknown_location_segment', 'unknown_error_type', 'invalid_diagnostic_structure',
+            'diagnostic_limit_exceeded',
+        ];
+        if (! in_array($category, $safeCategories, true)) {
+            $category = 'invalid_diagnostic_structure';
+        }
+
+        return ['category' => $category, 'errors' => null];
     }
 
     private function baseUrl(mixed $value): string
@@ -180,7 +370,8 @@ final class AssistantServiceClient
         $expectedKind = [
             'reading_count' => 'count', 'statistic' => 'statistic', 'trend' => 'trend',
             'comparison' => 'comparison', 'quality' => 'quality',
-            'latest_reading' => 'latest_reading', 'finding' => 'finding',
+            'latest_reading' => 'latest_reading', 'reading' => 'reading', 'reading_set' => 'reading_set', 'finding' => 'finding',
+            'medication_schedule'=>'medication_schedule','dose_occurrence'=>'dose_occurrence','medication_reminder'=>'medication_reminder',
         ][$fact['fact_type']];
         if ($fact['value']['kind'] !== $expectedKind) {
             throw $this->invalidResponse();
@@ -217,7 +408,12 @@ final class AssistantServiceClient
             'comparison' => $this->comparisonValue($value),
             'quality' => $this->qualityValue($value),
             'latest_reading' => $this->latestReadingValue($value),
+            'reading' => $this->individualReadingValue($value),
+            'reading_set' => $this->readingSetValue($value),
             'finding' => $this->findingValue($value),
+            'medication_schedule' => $this->medicationScheduleValue($value),
+            'dose_occurrence' => $this->doseOccurrenceValue($value),
+            'medication_reminder' => $this->medicationReminderValue($value),
             default => throw $this->invalidResponse(),
         };
     }
@@ -328,12 +524,95 @@ final class AssistantServiceClient
 
     private function latestReadingValue(stdClass $value): array
     {
-        $data = $this->objectFields($value, ['kind', 'measurement', 'recorded_date']);
+        $data = $this->objectFields($value, ['kind', 'measurement'], ['recorded_date','systolic','diastolic','pulse','glucose_value','unit','measured_at']);
         $this->literal($data['kind'], 'latest_reading');
         $this->oneOf($data['measurement'], ['blood_pressure', 'blood_glucose']);
-        $this->date($data['recorded_date']);
+        if (isset($data['recorded_date'])) { $this->date($data['recorded_date']); return $data; }
+        if (! is_string($data['unit'] ?? null) || ! is_string($data['measured_at'] ?? null)
+            || preg_match('/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$/D', $data['measured_at']) !== 1) throw $this->invalidResponse();
+        if ($data['measurement'] === 'blood_pressure') {
+            $this->integer($data['systolic'] ?? null,1,500); $this->integer($data['diastolic'] ?? null,1,500);
+            if (($data['pulse'] ?? null) !== null) $this->integer($data['pulse'],1,500);
+            if ($data['unit'] !== 'mmHg' || (($data['glucose_value'] ?? null) !== null)) throw $this->invalidResponse();
+        } else {
+            $this->decimal($data['glucose_value'] ?? null);
+            if (! in_array($data['unit'],['mg/dL','mmol/L'],true) || array_filter(array_intersect_key($data,array_flip(['systolic','diastolic','pulse'])),static fn($v)=>$v!==null) !== []) throw $this->invalidResponse();
+        }
 
         return $data;
+    }
+
+    private function readingSetValue(stdClass $value): array
+    {
+        $data = $this->objectFields($value,['kind','measurement','readings','total_count','truncated']);
+        $this->literal($data['kind'],'reading_set'); $this->oneOf($data['measurement'],['blood_pressure','blood_glucose']);
+        $this->integer($data['total_count'],0,1_000_000);
+        if (! is_bool($data['truncated'])) throw $this->invalidResponse();
+        $this->list($data['readings'],10);
+        foreach ($data['readings'] as $record) {
+            if (! $record instanceof stdClass) throw $this->invalidResponse();
+            $this->individualReadingValue((object)['kind'=>'reading',...get_object_vars($record)]);
+            if (($record->measurement ?? null) !== $data['measurement']) throw $this->invalidResponse();
+        }
+        if ($data['truncated'] !== ($data['total_count'] > count($data['readings'])) || $data['total_count'] < count($data['readings'])) throw $this->invalidResponse();
+        return $data;
+    }
+
+    private function individualReadingValue(stdClass $value): array
+    {
+        $data = $this->objectFields($value,['kind','measurement','unit','measured_at'],['systolic','diastolic','pulse','glucose_value']);
+        $this->literal($data['kind'],'reading'); $this->oneOf($data['measurement'],['blood_pressure','blood_glucose']);
+        $this->oneOf($data['unit'],['mmHg','mg/dL','mmol/L']);
+        if (! is_string($data['measured_at']) || preg_match('/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$/D',$data['measured_at']) !== 1) throw $this->invalidResponse();
+        if ($data['measurement']==='blood_pressure') {
+            $this->integer($data['systolic']??null,1,500); $this->integer($data['diastolic']??null,1,500);
+            if (($data['pulse']??null)!==null) $this->integer($data['pulse'],1,500);
+            if ($data['unit']!=='mmHg' || ($data['glucose_value']??null)!==null) throw $this->invalidResponse();
+        } else {
+            $this->decimal($data['glucose_value']??null);
+            if (!in_array($data['unit'],['mg/dL','mmol/L'],true) || array_filter(array_intersect_key($data,array_flip(['systolic','diastolic','pulse'])),static fn($v)=>$v!==null)!==[]) throw $this->invalidResponse();
+        }
+        return $data;
+    }
+
+    private function medicationScheduleValue(stdClass $value): array
+    {
+        $fields = ['kind','medication_name','status','frequency_type','frequency_interval','scheduled_times','scheduled_days','timezone','medication_start_date','medication_end_date','effective_start_date','effective_end_date'];
+        $d = $this->objectFields($value, $fields);
+        $this->literal($d['kind'],'medication_schedule'); $this->oneOf($d['status'],['ACTIVE']);
+        foreach (['medication_name'=>200,'frequency_type'=>40,'timezone'=>64] as $k=>$max) if (!is_string($d[$k]) || $d[$k]==='' || $this->textLength($d[$k])>$max) throw $this->invalidResponse();
+        if ($d['frequency_interval']!==null) $this->integer($d['frequency_interval'],1,8760);
+        $this->list($d['scheduled_times'],24); foreach($d['scheduled_times'] as $time) if(!is_string($time)||preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/D',$time)!==1) throw $this->invalidResponse();
+        $this->list($d['scheduled_days'],7); foreach($d['scheduled_days'] as $day) if(!is_string($day)||$day==='') throw $this->invalidResponse();
+        foreach(['medication_start_date','effective_start_date'] as $k) $this->date($d[$k]);
+        foreach(['medication_end_date','effective_end_date'] as $k) $this->nullable($d[$k],fn($v)=>$this->date($v));
+        return $d;
+    }
+
+    private function doseOccurrenceValue(stdClass $value): array
+    {
+        $keys=['kind','medication_name','scheduled_at','timezone','status','actual_intake_at','taken_recorded_at','skipped_at','missed_at']; $d=$this->objectFields($value,$keys);
+        $this->literal($d['kind'],'dose_occurrence'); $this->nullable($d['medication_name'],function($v){if(!is_string($v)||$v===''||$this->textLength($v)>200)throw $this->invalidResponse();});
+        if(!is_string($d['timezone'])||$d['timezone']===''||strlen($d['timezone'])>64)throw $this->invalidResponse();
+        $this->oneOf($d['status'],['SCHEDULED','DUE','MISSED','TAKEN','TAKEN_LATE','SKIPPED']);
+        foreach(['scheduled_at'] as $k)$this->utcTimestamp($d[$k]); foreach(['actual_intake_at','taken_recorded_at','skipped_at','missed_at'] as $k)$this->nullable($d[$k],fn($v)=>$this->utcTimestamp($v));
+        return $d;
+    }
+
+    private function medicationReminderValue(stdClass $value): array
+    {
+        $d=$this->objectFields($value,['kind','reminder_type','reminder_status','scheduled_for','sent_at','related_occurrence_status']);
+        $this->literal($d['kind'],'medication_reminder'); $this->oneOf($d['reminder_type'],['BEFORE_DOSE','DOSE_DUE','DOSE_MISSED']);
+        $this->oneOf($d['reminder_status'],['PENDING','SENT','FAILED','EXHAUSTED','SUPPRESSED']); $this->utcTimestamp($d['scheduled_for']);
+        $this->nullable($d['sent_at'],fn($v)=>$this->utcTimestamp($v)); $this->nullable($d['related_occurrence_status'],fn($v)=>$this->oneOf($v,['SCHEDULED','DUE','MISSED','TAKEN','TAKEN_LATE','SKIPPED']));
+        return $d;
+    }
+
+    private function utcTimestamp(mixed $value): void
+    {
+        if(!is_string($value)||preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D',$value)!==1)throw $this->invalidResponse();
+        try{$date=new \DateTimeImmutable($value);}catch(\Throwable){throw $this->invalidResponse();}
+        if($date->format('Y-m-d\\TH:i:s\\Z')!==$value)throw $this->invalidResponse();
     }
 
     private function findingValue(stdClass $value): array
@@ -341,7 +620,7 @@ final class AssistantServiceClient
         $data = $this->objectFields($value, ['kind', 'code']);
         $this->literal($data['kind'], 'finding');
         $this->oneOf($data['code'], [
-            'no_readings', 'data_insufficient', 'period_complete', 'comparison_unavailable', 'latest_reading_unavailable',
+            'no_readings', 'data_insufficient', 'period_complete', 'comparison_unavailable', 'latest_reading_unavailable', 'no_medications', 'no_schedules', 'no_occurrences_in_period', 'no_reminders_in_period', 'unavailable',
         ]);
 
         return $data;

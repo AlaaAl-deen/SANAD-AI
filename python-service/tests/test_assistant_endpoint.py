@@ -22,7 +22,7 @@ def summary_payload(**extra):
         "facts": [{
             "fact_id": "f_1234abcd",
             "fact_type": "reading_count",
-            "value": {"kind": "count", "value": 4},
+            "value": {"kind": "count", "metric": "bp_reading_count", "value": 4},
         }],
         **extra,
     }
@@ -182,16 +182,50 @@ async def test_unavailable_provider_returns_safe_structured_error():
     assert result.facts == []
 
 
-async def test_direct_query_is_rejected_without_invoking_provider():
+async def test_direct_query_with_validated_facts_uses_provider():
     provider = FakeProvider()
-    payload = summary_payload(request_type="conversation", intent="direct_query", scope="overall")
+    payload = summary_payload(request_type="conversation", intent="direct_query", scope="overall", question="ما عدد القراءات؟")
     async with enabled_client(provider) as (_, client):
         response = await client.post("/api/v1/assistant", json=payload)
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     result = AssistantResponse.model_validate_json(response.text)
-    assert result.error_category == "unsupported_input"
-    assert provider.calls == []
+    assert result.status is AssistantStatus.COMPLETED
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("fact_type", "scope", "value"),
+    [
+        (
+            "medication_schedule", "medication_schedule",
+            {"kind":"medication_schedule","medication_name":"دواء تجريبي","status":"ACTIVE","frequency_type":"daily","frequency_interval":None,"scheduled_times":["08:00"],"scheduled_days":[],"timezone":"Asia/Aden","medication_start_date":"2026-01-01","medication_end_date":None,"effective_start_date":"2026-01-01","effective_end_date":None},
+        ),
+        (
+            "dose_occurrence", "dose_adherence",
+            {"kind":"dose_occurrence","medication_name":"دواء تجريبي","scheduled_at":"2026-11-25T08:00:00Z","timezone":"Asia/Aden","status":"SCHEDULED","actual_intake_at":None,"taken_recorded_at":None,"skipped_at":None,"missed_at":None},
+        ),
+        (
+            "medication_reminder", "medication_reminders",
+            {"kind":"medication_reminder","reminder_type":"DOSE_DUE","reminder_status":"SENT","scheduled_for":"2026-11-25T08:00:00Z","sent_at":"2026-11-25T08:00:01Z","related_occurrence_status":"DUE"},
+        ),
+    ],
+)
+async def test_direct_medication_fact_reaches_provider_through_authenticated_endpoint(fact_type, scope, value):
+    provider = FakeProvider()
+    payload = summary_payload(
+        request_type="conversation", intent="direct_query", scope=scope,
+        question="ما المعلومات المتاحة؟",
+        facts=[{"fact_id":"f_1234abcd","fact_type":fact_type,"value":value}],
+    )
+    async with enabled_client(provider) as (_, client):
+        response = await client.post("/api/v1/assistant", json=payload)
+
+    assert response.status_code == 200, response.text
+    result = AssistantResponse.model_validate_json(response.text)
+    assert result.status is AssistantStatus.COMPLETED
+    assert len(provider.calls) == 1
+    assert '"fact_type":"' + fact_type + '"' in provider.calls[0].task_input
 
 
 async def test_invalid_schema_rejects_free_text_question_safely(client):

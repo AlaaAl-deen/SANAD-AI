@@ -7,6 +7,7 @@ use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
 use DateTimeImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
 use JsonException;
 use RuntimeException;
@@ -22,6 +23,12 @@ final class AnalyticsServiceClient
         'summary', 'metrics', 'time_series', 'trends', 'data_quality', 'limitations',
     ];
 
+    private const FAILURE_EVENT = 'intelligence.analytics.upstream_failure';
+
+    private const FAILURE_CATEGORIES = [
+        'configuration_preflight', 'connection', 'http_status', 'invalid_json', 'invalid_contract', 'unknown',
+    ];
+
     /**
      * Send an already-prepared request payload matching the Python contract.
      *
@@ -30,24 +37,29 @@ final class AnalyticsServiceClient
      */
     public function analyze(array $payload): array
     {
-        $apiKey = config('services.intelligence.api_key');
-        if (! is_string($apiKey)
-            || $apiKey === ''
-            || trim($apiKey) !== $apiKey
-            || preg_match('/^[\x21-\x7E]+$/D', $apiKey) !== 1) {
-            throw new AnalyticsConfigurationException('Analytics service request failed.');
-        }
-
-        $baseUrl = (string) config('services.intelligence.base_url');
-        if (app()->environment('production')) {
-            $parsedUrl = parse_url($baseUrl);
-            if (! is_array($parsedUrl)
-                || filter_var($baseUrl, FILTER_VALIDATE_URL) === false
-                || strtolower((string) ($parsedUrl['scheme'] ?? '')) !== 'https'
-                || ! is_string($parsedUrl['host'] ?? null)
-                || $parsedUrl['host'] === '') {
+        try {
+            $apiKey = config('services.intelligence.api_key');
+            if (! is_string($apiKey)
+                || $apiKey === ''
+                || trim($apiKey) !== $apiKey
+                || preg_match('/^[\x21-\x7E]+$/D', $apiKey) !== 1) {
                 throw new AnalyticsConfigurationException('Analytics service request failed.');
             }
+
+            $baseUrl = (string) config('services.intelligence.base_url');
+            if (app()->environment('production')) {
+                $parsedUrl = parse_url($baseUrl);
+                if (! is_array($parsedUrl)
+                    || filter_var($baseUrl, FILTER_VALIDATE_URL) === false
+                    || strtolower((string) ($parsedUrl['scheme'] ?? '')) !== 'https'
+                    || ! is_string($parsedUrl['host'] ?? null)
+                    || $parsedUrl['host'] === '') {
+                    throw new AnalyticsConfigurationException('Analytics service request failed.');
+                }
+            }
+        } catch (Throwable $exception) {
+            $this->logFailure('configuration_preflight', false, null, $payload);
+            throw $exception;
         }
 
         try {
@@ -59,10 +71,15 @@ final class AnalyticsServiceClient
                 ->withHeaders(['X-Service-API-Key' => $apiKey])
                 ->post(self::ENDPOINT, $payload);
         } catch (ConnectionException) {
+            $this->logFailure('connection', true, null, $payload);
             throw new RuntimeException('Analytics service request failed.');
+        } catch (Throwable $exception) {
+            $this->logFailure('unknown', true, null, $payload);
+            throw $exception;
         }
 
         if (! $response->successful()) {
+            $this->logFailure('http_status', true, $response->status(), $payload);
             if ($response->status() === 504 && $this->isProcessingTimeout($response->body())) {
                 throw new AnalyticsProcessingTimeoutException;
             }
@@ -73,10 +90,47 @@ final class AnalyticsServiceClient
         try {
             $decoded = json_decode($response->body(), flags: JSON_THROW_ON_ERROR);
         } catch (JsonException) {
+            $this->logFailure('invalid_json', true, $response->status(), $payload);
             throw $this->invalidResponse();
+        } catch (Throwable $exception) {
+            $this->logFailure('unknown', true, $response->status(), $payload);
+            throw $exception;
         }
 
-        return $this->validateResponse($decoded, $payload);
+        try {
+            return $this->validateResponse($decoded, $payload);
+        } catch (Throwable $exception) {
+            $category = $exception instanceof RuntimeException
+                && $exception->getMessage() === 'Analytics service returned an invalid response.'
+                    ? 'invalid_contract'
+                    : 'unknown';
+            $this->logFailure($category, true, $response->status(), $payload);
+            throw $exception;
+        }
+    }
+
+    /** Log only fixed diagnostic metadata; never include request or upstream contents. */
+    private function logFailure(string $category, bool $configurationPreflightSucceeded, ?int $status, array $payload): void
+    {
+        $context = [
+            'category' => in_array($category, self::FAILURE_CATEGORIES, true) ? $category : 'unknown',
+            'configuration_preflight_succeeded' => $configurationPreflightSucceeded,
+        ];
+        if ($status !== null) {
+            $context['http_status'] = $status;
+        }
+
+        $requestId = $payload['request_id'] ?? null;
+        if (is_string($requestId)
+            && preg_match('/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/D', $requestId) === 1) {
+            $context['correlation_id'] = $requestId;
+        }
+
+        try {
+            Log::warning(self::FAILURE_EVENT, $context);
+        } catch (Throwable) {
+            // Diagnostics must never alter existing request failure behavior.
+        }
     }
 
     private function isProcessingTimeout(string $body): bool

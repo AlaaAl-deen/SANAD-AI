@@ -2,9 +2,11 @@ import './bootstrap';
 import { initializeHealthReadingTimestampForms } from './health-data/reading-form.js';
 import { formatUtcDatabaseDateTime } from './health-data/timestamp-display.js';
 import { initializeAnalyticsControls } from './intelligence/analytics-controls.js';
+import { initializeAssistantConversation } from './intelligence/assistant-conversation.js';
 
 initializeHealthReadingTimestampForms();
 initializeAnalyticsControls();
+initializeAssistantConversation();
 document.querySelectorAll('[data-health-utc-timestamp][data-utc-value]').forEach((element) => {
     const formatted = formatUtcDatabaseDateTime(element.dataset.utcValue);
     if (formatted) element.textContent = formatted;

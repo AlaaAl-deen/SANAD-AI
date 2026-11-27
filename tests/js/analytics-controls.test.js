@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
+import { createHash, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
     buildAnalyticsPayload,
     getAnalyticsUiState,
     initializeAnalyticsControls,
+    validateCompositeAnalyticsResponse,
     validateAnalyticsResponse,
 } from '../../resources/js/intelligence/analytics-controls.js';
+
+// The browser diagnostics are intentionally metadata-only; keep normal test
+// output quiet and let the dedicated diagnostic test capture its event.
+console.info = () => {};
 
 class FakeElement {
     constructor(value = '', tagName = 'div') {
@@ -51,7 +57,7 @@ class FakeElement {
     }
 }
 
-function fixture(httpClient = { post: async () => ({ data: responseFixture() }) }) {
+function fixture(httpClient = { post: async () => ({ data: compositeResponseFixture() }) }) {
     const period = new FakeElement('7d');
     const customRange = new FakeElement();
     const timezone = new FakeElement('');
@@ -66,6 +72,18 @@ function fixture(httpClient = { post: async () => ({ data: responseFixture() }) 
     const initialEmpty = new FakeElement();
     const results = new FakeElement();
     results.hidden = true;
+    const smartSummaryEmpty = new FakeElement();
+    const smartSummaryLoading = new FakeElement();
+    smartSummaryLoading.hidden = true;
+    const smartSummaryError = new FakeElement();
+    smartSummaryError.textContent = 'تعذر إعداد الملخص الذكي حالياً. يرجى المحاولة لاحقاً.';
+    smartSummaryError.hidden = true;
+    const smartSummaryCompleted = new FakeElement();
+    smartSummaryCompleted.hidden = true;
+    const smartSummaryExplanation = new FakeElement();
+    const smartSummaryReferences = new FakeElement();
+    smartSummaryReferences.hidden = true;
+    const smartSummaryFacts = new FakeElement('', 'ul');
     const metricKeys = [
         'summary.blood_pressure', 'summary.blood_glucose', 'blood_pressure.reading_count',
         ...['systolic', 'diastolic', 'pulse'].flatMap((metric) => ['mean', 'minimum', 'maximum'].map((field) => `blood_pressure.${metric}.${field}`)),
@@ -111,6 +129,13 @@ function fixture(httpClient = { post: async () => ({ data: responseFixture() }) 
         ['[data-analytics-button-ready]', readyLabel],
         ['[data-analytics-initial-empty]', initialEmpty],
         ['[data-analytics-results]', results],
+        ['[data-smart-summary-empty]', smartSummaryEmpty],
+        ['[data-smart-summary-loading]', smartSummaryLoading],
+        ['[data-smart-summary-error]', smartSummaryError],
+        ['[data-smart-summary-completed]', smartSummaryCompleted],
+        ['[data-smart-summary-explanation]', smartSummaryExplanation],
+        ['[data-smart-summary-references]', smartSummaryReferences],
+        ['[data-smart-summary-facts]', smartSummaryFacts],
         ['[data-analytics-chart="blood_pressure"]', chartSvgs.blood_pressure],
         ['[data-analytics-chart="blood_glucose"]', chartSvgs.blood_glucose],
         ['[data-analytics-chart-empty="blood_pressure"]', chartEmpty.blood_pressure],
@@ -122,7 +147,7 @@ function fixture(httpClient = { post: async () => ({ data: responseFixture() }) 
         ['[data-analytics-quality-details]', qualityDetails],
     ]);
     const section = {
-        dataset: { analyticsEndpoint: '/api/v1/patient-profiles/77/analytics' },
+        dataset: { analyticsEndpoint: '/api/v1/patient-profiles/77/analytics/report' },
         attributes: new Map(),
         querySelector: (selector) => elements.get(selector) ?? null,
         querySelectorAll: (selector) => selector === '[data-analytics-period-option]' ? options
@@ -134,9 +159,21 @@ function fixture(httpClient = { post: async () => ({ data: responseFixture() }) 
         createElement: (tag) => new FakeElement('', tag),
         createElementNS: (_namespace, tag) => new FakeElement('', tag),
     };
-    initializeAnalyticsControls(root, { httpClient, documentObject });
+    const compositeHttpClient = {
+        post: async (...args) => {
+            const result = await httpClient.post(...args);
+            // Existing analytics-rendering tests use AI-03 fixtures; model their composite envelope here.
+            if (result?.data?.contract_version === '1') {
+                return { ...result, data: compositeResponseFixture(result.data) };
+            }
+            return result;
+        },
+    };
+    initializeAnalyticsControls(root, { httpClient: compositeHttpClient, documentObject });
     return { root, section, elements, period, customRange, timezone, startDate, endDate,
         comparison, submit, status, selectionError, loadingLabel, readyLabel, initialEmpty, results,
+        smartSummaryEmpty, smartSummaryLoading, smartSummaryError, smartSummaryCompleted,
+        smartSummaryExplanation, smartSummaryReferences, smartSummaryFacts,
         metricSlots, options, chartSvgs, chartEmpty, chartTables, trends, qualityOverview, qualityDetails, httpClient };
 }
 
@@ -183,6 +220,23 @@ function responseFixture(overrides = {}) {
     };
 }
 
+function assistantSummaryFixture(overrides = {}) {
+    return {
+        request_id: 'd32cc520-2f52-47b4-bc95-7f4589a3f421',
+        status: 'completed', language: 'ar',
+        facts: [{
+            fact_id: 'f_1234abcd', fact_type: 'reading_count',
+            value: { kind: 'count', metric: 'bp_reading_count', value: 2 }, unit: null,
+        }],
+        explanation: 'ملخص تجريبي.', referenced_fact_ids: ['f_1234abcd'], error_category: null,
+        ...overrides,
+    };
+}
+
+function compositeResponseFixture(analytics = responseFixture(), assistantSummary = assistantSummaryFixture()) {
+    return { analytics, assistant_summary: assistantSummary };
+}
+
 function descendants(node, tagName) {
     return node.children.flatMap((child) => [
         ...(child.tagName === tagName ? [child] : []),
@@ -190,20 +244,271 @@ function descendants(node, tagName) {
     ]);
 }
 
-test('preset request uses Laravel endpoint, POST, fixed timezone, boolean comparison, and no dates', async () => {
+test('preset request uses composite Laravel endpoint, POST, fixed timezone, boolean comparison, and no dates', async () => {
     let request;
     const view = fixture({ post: async (...args) => { request = args; return { data: responseFixture() }; } });
     view.comparison.checked = true;
 
     await view.submit.click();
 
-    assert.equal(request[0], '/api/v1/patient-profiles/77/analytics');
+    assert.equal(request[0], '/api/v1/patient-profiles/77/analytics/report');
     assert.equal(typeof request[1], 'object');
     assert.deepEqual(request[1], { period: '7d', timezone: 'Asia/Aden', include_comparison: true });
     assert.equal(typeof request[1].include_comparison, 'boolean');
-    assert.equal(request[2].timeout, 15000);
+    assert.equal(request[2].timeout, 30000);
     assert.equal(request[2].withCredentials, true);
     assert.equal(request[2].withXSRFToken, true);
+});
+
+test('patient workspace supplies the composite report route to the analytics controls', () => {
+    const blade = readFileSync(new URL('../../resources/views/patient-workspace/show.blade.php', import.meta.url), 'utf8');
+    assert.match(blade, /route\('api\.v1\.intelligence\.analytics\.report'/);
+    assert.doesNotMatch(blade, /route\('api\.v1\.intelligence\.analytics\.analyze'/);
+});
+
+test('valid composite response renders only nested analytics through the existing pipeline', async () => {
+    const analytics = responseFixture({ status: 'complete' });
+    const composite = compositeResponseFixture(analytics, assistantSummaryFixture({ explanation: 'ignored by analytics UI' }));
+    const view = fixture({ post: async () => ({ data: composite }) });
+
+    await view.submit.click();
+
+    assert.equal(validateCompositeAnalyticsResponse(composite, { period: '7d', timezone: 'Asia/Aden' }), analytics);
+    assert.equal(getAnalyticsUiState(view.section).response, analytics);
+    assert.equal(Object.hasOwn(getAnalyticsUiState(view.section).response, 'assistant_summary'), false);
+    assert.equal(view.results.hidden, false);
+    assert.equal(view.metricSlots.find((slot) => slot.dataset.analyticsMetric === 'blood_glucose.mean').textContent, '6.38');
+});
+
+test('completed summary renders Arabic paragraphs as safe text and clears the loading state', async () => {
+    const explanation = 'السطر الأول.\n\nالسطر الثاني <img src=x onerror=alert(1)>.';
+    const view = fixture({ post: async () => ({ data: compositeResponseFixture(responseFixture({ status: 'complete' }), assistantSummaryFixture({ explanation })) }) });
+    const pending = view.submit.click();
+    assert.equal(view.smartSummaryLoading.hidden, false);
+    await pending;
+
+    assert.equal(view.smartSummaryCompleted.hidden, false);
+    assert.equal(view.smartSummaryError.hidden, true);
+    assert.equal(view.smartSummaryLoading.hidden, true);
+    assert.equal(view.smartSummaryExplanation.textContent, explanation);
+    assert.equal(view.smartSummaryExplanation.children.length, 0);
+    assert.equal(view.results.hidden, false);
+});
+
+test('only referenced facts are rendered and opaque fact IDs remain hidden', async () => {
+    const referenced = {
+        fact_id: 'f_1234abcd', fact_type: 'reading_count',
+        value: { kind: 'count', metric: 'bp_reading_count', value: 2 }, unit: null,
+    };
+    const unreferenced = {
+        fact_id: 'f_deadbeef', fact_type: 'statistic',
+        value: { kind: 'statistic', metric: 'systolic', status: 'complete', reading_count: 2, mean: '120.00', minimum: '118', maximum: '122' }, unit: 'mmHg',
+    };
+    const summary = assistantSummaryFixture({ facts: [referenced, unreferenced], referenced_fact_ids: ['f_1234abcd'] });
+    const view = fixture({ post: async () => ({ data: compositeResponseFixture(responseFixture({ status: 'complete' }), summary) }) });
+
+    await view.submit.click();
+
+    assert.equal(view.smartSummaryReferences.hidden, false);
+    assert.equal(view.smartSummaryFacts.children.length, 1);
+    assert.equal(view.smartSummaryFacts.textContent, 'عدد قراءات ضغط الدم: 2');
+    assert.doesNotMatch(view.smartSummaryFacts.textContent, /الضغط الانقباضي|f_1234abcd|f_deadbeef/);
+});
+
+test('referenced statistic facts preserve backend values, metric label, and unit', async () => {
+    const statistic = {
+        fact_id: 'f_abc12345', fact_type: 'statistic', unit: 'mmHg',
+        value: { kind: 'statistic', metric: 'systolic', status: 'complete', reading_count: 3, mean: '121.50', minimum: '118', maximum: '125' },
+    };
+    const summary = assistantSummaryFixture({ facts: [statistic], referenced_fact_ids: ['f_abc12345'] });
+    const view = fixture({ post: async () => ({ data: compositeResponseFixture(responseFixture({ status: 'complete' }), summary) }) });
+
+    await view.submit.click();
+
+    assert.equal(view.smartSummaryFacts.children.length, 1);
+    assert.match(view.smartSummaryFacts.textContent, /الضغط الانقباضي/);
+    assert.match(view.smartSummaryFacts.textContent, /121\.50/);
+    assert.match(view.smartSummaryFacts.textContent, /118/);
+    assert.match(view.smartSummaryFacts.textContent, /125/);
+    assert.match(view.smartSummaryFacts.textContent, /mmHg/);
+    assert.doesNotMatch(view.smartSummaryFacts.textContent, /f_abc12345/);
+});
+
+test('completed explanation without references omits the references section', async () => {
+    const summary = assistantSummaryFixture({ referenced_fact_ids: [] });
+    const view = fixture({ post: async () => ({ data: compositeResponseFixture(responseFixture({ status: 'complete' }), summary) }) });
+
+    await view.submit.click();
+
+    assert.equal(view.smartSummaryCompleted.hidden, false);
+    assert.equal(view.smartSummaryExplanation.textContent, 'ملخص تجريبي.');
+    assert.equal(view.smartSummaryReferences.hidden, true);
+    assert.equal(view.smartSummaryFacts.children.length, 0);
+});
+
+test('assistant-level error does not prevent valid analytics from rendering', async () => {
+    const analytics = responseFixture({ status: 'complete' });
+    const assistantError = assistantSummaryFixture({
+        status: 'error', facts: [], explanation: null, referenced_fact_ids: [], error_category: 'disabled',
+    });
+    const view = fixture({ post: async () => ({ data: compositeResponseFixture(analytics, assistantError) }) });
+
+    await view.submit.click();
+
+    assert.equal(getAnalyticsUiState(view.section).phase, 'success');
+    assert.equal(getAnalyticsUiState(view.section).response, analytics);
+    assert.equal(view.results.hidden, false);
+    assert.match(view.status.textContent, /اكتمل/);
+    assert.equal(view.smartSummaryError.hidden, false);
+    assert.match(view.smartSummaryError.textContent, /تعذر إعداد الملخص الذكي/);
+    assert.doesNotMatch(view.smartSummaryError.textContent, /disabled|API|Gemini/);
+});
+
+test('Smart Summary diagnostics log only booleans and a hashed correlation token', async () => {
+    const analytics = responseFixture({ status: 'complete' });
+    const assistantError = assistantSummaryFixture({
+        status: 'error', facts: [], explanation: null, referenced_fact_ids: [], error_category: 'unavailable',
+    });
+    const view = fixture({ post: async () => ({ data: compositeResponseFixture(analytics, assistantError) }) });
+    const originalInfo = console.info;
+    const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    let diagnosticEvent;
+    let diagnostic;
+
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto });
+    console.info = (event, metadata) => {
+        if (event === 'intelligence.smart_summary.frontend_diagnostic') {
+            diagnosticEvent = event;
+            diagnostic = metadata;
+        }
+    };
+    try {
+        await view.submit.click();
+    } finally {
+        console.info = originalInfo;
+        if (originalCrypto) Object.defineProperty(globalThis, 'crypto', originalCrypto);
+        else delete globalThis.crypto;
+    }
+
+    assert.equal(diagnosticEvent, 'intelligence.smart_summary.frontend_diagnostic');
+    assert.equal(diagnostic.correlation_id, createHash('sha256').update(analytics.request_id).digest('hex').slice(0, 16));
+    assert.deepEqual({
+        composite_analytics_response_valid: diagnostic.composite_analytics_response_valid,
+        summary_status_completed: diagnostic.summary_status_completed,
+        request_id_matches: diagnostic.request_id_matches,
+        language_is_arabic: diagnostic.language_is_arabic,
+        explanation_nonblank_within_bounds: diagnostic.explanation_nonblank_within_bounds,
+        facts_array_valid: diagnostic.facts_array_valid,
+        referenced_fact_ids_array_valid: diagnostic.referenced_fact_ids_array_valid,
+        error_category_is_null: diagnostic.error_category_is_null,
+        rendering_completed_without_exception: diagnostic.rendering_completed_without_exception,
+    }, {
+        composite_analytics_response_valid: true,
+        summary_status_completed: false,
+        request_id_matches: true,
+        language_is_arabic: true,
+        explanation_nonblank_within_bounds: false,
+        facts_array_valid: true,
+        referenced_fact_ids_array_valid: true,
+        error_category_is_null: false,
+        rendering_completed_without_exception: true,
+    });
+    assert.equal(Object.keys(diagnostic).length, 11);
+    assert.doesNotMatch(JSON.stringify(diagnostic), /ملخص تجريبي|f_1234abcd|unavailable/);
+});
+
+test('unavailable assistant summary does not prevent valid analytics from rendering', async () => {
+    const analytics = responseFixture({ status: 'complete' });
+    const assistantUnavailable = assistantSummaryFixture({
+        status: 'error', facts: [], explanation: null, referenced_fact_ids: [], error_category: 'unavailable',
+    });
+    const view = fixture({ post: async () => ({ data: compositeResponseFixture(analytics, assistantUnavailable) }) });
+
+    await view.submit.click();
+
+    assert.equal(getAnalyticsUiState(view.section).phase, 'success');
+    assert.equal(getAnalyticsUiState(view.section).response, analytics);
+    assert.equal(view.results.hidden, false);
+    assert.equal(view.smartSummaryError.hidden, false);
+});
+
+test('missing assistant summary leaves valid analytics visible and shows unavailable state', async () => {
+    const analytics = responseFixture({ status: 'complete' });
+    const view = fixture({ post: async () => ({ data: { analytics } }) });
+
+    await view.submit.click();
+
+    assert.equal(getAnalyticsUiState(view.section).phase, 'success');
+    assert.equal(getAnalyticsUiState(view.section).response, analytics);
+    assert.equal(view.results.hidden, false);
+    assert.equal(view.smartSummaryError.hidden, false);
+});
+
+test('empty or malformed completed explanation shows unavailable without affecting analytics', async (t) => {
+    for (const explanation of ['', '   ', null, 42]) {
+        await t.test(String(explanation), async () => {
+            const summary = assistantSummaryFixture({ explanation });
+            const view = fixture({ post: async () => ({ data: compositeResponseFixture(responseFixture({ status: 'complete' }), summary) }) });
+
+            await view.submit.click();
+
+            assert.equal(getAnalyticsUiState(view.section).phase, 'success');
+            assert.equal(view.results.hidden, false);
+            assert.equal(view.smartSummaryError.hidden, false);
+            assert.equal(view.smartSummaryCompleted.hidden, true);
+        });
+    }
+});
+
+test('invalid or unknown fact references are ignored safely', async () => {
+    const summary = assistantSummaryFixture({ referenced_fact_ids: ['bad-id', 'f_ffffffff'] });
+    const view = fixture({ post: async () => ({ data: compositeResponseFixture(responseFixture({ status: 'complete' }), summary) }) });
+
+    await view.submit.click();
+
+    assert.equal(getAnalyticsUiState(view.section).phase, 'success');
+    assert.equal(view.smartSummaryCompleted.hidden, false);
+    assert.equal(view.smartSummaryExplanation.textContent, 'ملخص تجريبي.');
+    assert.equal(view.smartSummaryReferences.hidden, true);
+    assert.equal(view.smartSummaryFacts.children.length, 0);
+});
+
+test('Smart Summary rendering failure cannot remove successfully rendered analytics', async () => {
+    const view = fixture();
+    Object.defineProperty(view.smartSummaryExplanation, 'textContent', {
+        configurable: true,
+        set() { throw new Error('synthetic summary DOM failure'); },
+        get() { return ''; },
+    });
+
+    await view.submit.click();
+
+    assert.equal(getAnalyticsUiState(view.section).phase, 'success');
+    assert.equal(view.results.hidden, false);
+    assert.equal(view.metricSlots.find((slot) => slot.dataset.analyticsMetric === 'blood_glucose.mean').textContent, '6.38');
+    assert.equal(view.smartSummaryError.hidden, false);
+});
+
+test('malformed composite response missing analytics uses the safe analytics error state', async () => {
+    const view = fixture({ post: async () => ({ data: { assistant_summary: assistantSummaryFixture() } }) });
+
+    await view.submit.click();
+
+    assert.equal(getAnalyticsUiState(view.section).phase, 'error');
+    assert.equal(view.results.hidden, true);
+    assert.match(view.status.textContent, /تعذر إكمال التحليل/);
+});
+
+test('invalid nested analytics payload uses the safe analytics error state', async () => {
+    const view = fixture({ post: async () => ({
+        data: compositeResponseFixture({ ...responseFixture(), status: 'invented' }),
+    }) });
+
+    await view.submit.click();
+
+    assert.equal(getAnalyticsUiState(view.section).phase, 'error');
+    assert.equal(view.results.hidden, true);
+    assert.match(view.status.textContent, /تعذر إكمال التحليل/);
 });
 
 test('period controls map to the supported values and custom dates are sent only for custom', () => {
@@ -241,6 +546,7 @@ test('loading prevents duplicate submissions and a valid response enters success
     const first = view.submit.click();
     assert.equal(view.submit.disabled, true);
     assert.equal(view.loadingLabel.hidden, false);
+    assert.equal(view.smartSummaryLoading.hidden, false);
     assert.equal(view.section.attributes.get('aria-busy'), 'true');
     await view.submit.click();
     assert.equal(calls, 1);
@@ -251,6 +557,8 @@ test('loading prevents duplicate submissions and a valid response enters success
     assert.match(view.status.textContent, /اكتمل التحليل/);
     assert.equal(view.initialEmpty.hidden, true);
     assert.equal(view.results.hidden, false);
+    assert.equal(view.smartSummaryLoading.hidden, true);
+    assert.equal(view.smartSummaryCompleted.hidden, false);
 });
 
 test('renders blood pressure and glucose metrics from the validated response with units and precision intact', async () => {
@@ -642,6 +950,7 @@ test('failed analytics request can be retried successfully and clears the prior 
     assert.doesNotMatch(view.status.textContent, /private upstream detail/);
     assert.equal(view.submit.disabled, false);
     assert.equal(view.loadingLabel.hidden, true);
+    assert.equal(view.smartSummaryLoading.hidden, true);
     assert.equal(view.results.hidden, true);
     assert.equal(view.metricSlots.every((slot) => slot.textContent === ''), true);
 
@@ -666,7 +975,7 @@ test('Axios timeout shows a safe retry message, ends loading, and permits a succ
     let calls = 0;
     const view = fixture({ post: async (_url, _payload, config) => {
         calls += 1;
-        assert.equal(config.timeout, 15000);
+        assert.equal(config.timeout, 30000);
         if (calls === 1) {
             throw Object.assign(new Error('private socket timeout detail'), { code: 'ECONNABORTED' });
         }
@@ -778,15 +1087,19 @@ test('selection changes and a new pending analysis hide all previous result sect
     assert.equal(view.results.hidden, true);
     assert.equal(view.status.hidden, true);
     assert.equal(view.initialEmpty.hidden, false);
+    assert.equal(view.smartSummaryLoading.hidden, true);
+    assert.equal(view.smartSummaryEmpty.hidden, false);
 
     const nextRequest = view.submit.click();
     assert.equal(view.results.hidden, true);
     assert.equal(view.loadingLabel.hidden, false);
+    assert.equal(view.smartSummaryLoading.hidden, false);
     assert.equal(view.status.hidden, false);
     assert.match(view.status.textContent, /جارٍ تحليل/);
     resolveSecond({ data: responseFixture({ status: 'partial' }) });
     await nextRequest;
     assert.equal(view.results.hidden, false);
+    assert.equal(view.smartSummaryLoading.hidden, true);
     assert.equal(getAnalyticsUiState(view.section).phase, 'success');
 });
 
@@ -800,5 +1113,7 @@ test('response validation checks metadata and rejects invalid calendar/time valu
 
 test('the browser does not log request or response data', () => {
     const source = readFileSync(new URL('../../resources/js/intelligence/analytics-controls.js', import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /console\.(?:log|info|debug|warn|error)/);
+    assert.equal((source.match(/console\.info\(/g) ?? []).length, 1);
+    assert.doesNotMatch(source, /console\.(?:log|debug|warn|error)/);
+    assert.match(source, /intelligence\.smart_summary\.frontend_diagnostic/);
 });

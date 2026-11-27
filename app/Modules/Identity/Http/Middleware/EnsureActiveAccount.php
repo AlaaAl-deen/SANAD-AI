@@ -20,13 +20,13 @@ class EnsureActiveAccount
             return $next($request);
         }
 
-        Auth::guard()->logout();
-        $request->session()->invalidate();
-        $request->session()->regenerateToken();
-
         if ($request->expectsJson()) {
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
+
+        Auth::guard()->logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
 
         return redirect()->route('identity.login')->withErrors([
             'email' => 'Your account is not currently available for sign in.',

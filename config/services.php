@@ -40,6 +40,7 @@ return [
         'api_key' => env('INTELLIGENCE_SERVICE_API_KEY'),
         'connect_timeout' => (float) env('INTELLIGENCE_SERVICE_CONNECT_TIMEOUT', 2),
         'request_timeout' => (float) env('INTELLIGENCE_SERVICE_REQUEST_TIMEOUT', 12),
+        'assistant_timezone' => 'Asia/Aden',
     ],
 
 ];

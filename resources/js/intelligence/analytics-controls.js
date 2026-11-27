@@ -6,6 +6,26 @@ const ANALYSIS_STATUSES = new Set(['complete', 'partial', 'insufficient_data']);
 const TREND_STATUSES = new Set(['not_requested', 'complete', 'insufficient_data']);
 const COVERAGE_VALUES = new Set(['complete_day', 'partial_current_day', 'partial_coverage_day']);
 const uiStates = new WeakMap();
+const FACT_ID_PATTERN = /^f_[0-9a-f]{8}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const DECIMAL_TEXT_PATTERN = /^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?$/;
+const ALLOWED_FACT_UNITS = new Set(['mmHg', 'mg/dL', 'mmol/L', 'bpm', '%', 'days']);
+const MEASUREMENT_LABELS = {
+    systolic: 'الضغط الانقباضي',
+    diastolic: 'الضغط الانبساطي',
+    pulse: 'النبض',
+    blood_glucose: 'سكر الدم',
+};
+const MEASUREMENT_UNITS = {
+    systolic: 'mmHg',
+    diastolic: 'mmHg',
+    pulse: 'bpm',
+    blood_glucose: 'mmol/L',
+};
+const COUNT_LABELS = {
+    bp_reading_count: 'عدد قراءات ضغط الدم',
+    glucose_reading_count: 'عدد قراءات سكر الدم',
+};
 
 const HTTP_ERROR_MESSAGES = {
     401: 'انتهت جلسة الدخول، يرجى تسجيل الدخول مجدداً.',
@@ -15,7 +35,8 @@ const HTTP_ERROR_MESSAGES = {
     502: 'تعذر الاتصال بخدمة التحليلات حالياً.',
     504: 'استغرق التحليل وقتاً أطول من المتوقع. يرجى المحاولة مجدداً.',
 };
-const ANALYTICS_REQUEST_TIMEOUT_MS = 15_000;
+// The composite endpoint calls the analytics and assistant services sequentially (12s each).
+const ANALYTICS_REQUEST_TIMEOUT_MS = 30_000;
 const SUMMARY_STATUS_MESSAGES = {
     complete: 'البيانات المتاحة كافية لعرض الملخص.',
     partial: 'الملخص متاح، لكن بعض البيانات غير مكتملة.',
@@ -87,6 +108,17 @@ export function validateAnalyticsResponse(response, expectedSelection) {
     return response;
 }
 
+/** Validate the composite envelope and adapt only its analytics payload for the existing UI. */
+export function validateCompositeAnalyticsResponse(response, expectedSelection) {
+    if (!isRecord(response)
+        || !Object.hasOwn(response, 'analytics')) {
+        throw responseValidationError();
+    }
+
+    // Assistant errors are independent of deterministic analytics and are not rendered here.
+    return validateAnalyticsResponse(response.analytics, expectedSelection);
+}
+
 function initializeSection(section, httpClient, documentObject) {
     const period = section.querySelector('[data-analytics-period]');
     const customRange = section.querySelector('[data-analytics-custom-range]');
@@ -103,6 +135,15 @@ function initializeSection(section, httpClient, documentObject) {
     const results = section.querySelector('[data-analytics-results]');
     const periodOptions = [...section.querySelectorAll('[data-analytics-period-option]')];
     const endpoint = section.dataset.analyticsEndpoint;
+    const smartSummary = {
+        empty: section.querySelector('[data-smart-summary-empty]'),
+        loading: section.querySelector('[data-smart-summary-loading]'),
+        error: section.querySelector('[data-smart-summary-error]'),
+        completed: section.querySelector('[data-smart-summary-completed]'),
+        explanation: section.querySelector('[data-smart-summary-explanation]'),
+        references: section.querySelector('[data-smart-summary-references]'),
+        facts: section.querySelector('[data-smart-summary-facts]'),
+    };
 
     if (!period || !customRange || !timezone || !startDate || !endDate || !comparison
         || !submit || !status || !selectionError || !loadingLabel || !readyLabel || !endpoint
@@ -198,6 +239,7 @@ function initializeSection(section, httpClient, documentObject) {
         state.payload = null;
         if (initialEmpty) initialEmpty.hidden = false;
         results.hidden = true;
+        try { setSmartSummaryState(smartSummary, 'empty'); } catch { /* Keep analytics controls usable if summary UI fails. */ }
     }
 
     function onSelectionChange() {
@@ -235,6 +277,18 @@ function initializeSection(section, httpClient, documentObject) {
         }
 
         const sequence = ++state.sequence;
+        const smartSummaryDiagnostics = {
+            composite_analytics_response_valid: false,
+            summary_status_completed: false,
+            request_id_matches: false,
+            language_is_arabic: false,
+            explanation_nonblank_within_bounds: false,
+            facts_array_valid: false,
+            referenced_fact_ids_array_valid: false,
+            error_category_is_null: false,
+            rendering_completed_without_exception: false,
+        };
+        let diagnosticRequestId = null;
         const controller = new AbortController();
         state.controller = controller;
         state.payload = validation.payload;
@@ -250,6 +304,7 @@ function initializeSection(section, httpClient, documentObject) {
         results.hidden = true;
         renderSelectionError();
         displayState('loading', 'جارٍ تحليل القراءات…');
+        try { setSmartSummaryState(smartSummary, 'loading'); } catch { /* Summary is optional. */ }
         submit.disabled = true;
 
         try {
@@ -261,7 +316,9 @@ function initializeSection(section, httpClient, documentObject) {
             });
             if (sequence !== state.sequence) return;
 
-            const response = validateAnalyticsResponse(result?.data, validation.payload);
+            const response = validateCompositeAnalyticsResponse(result?.data, validation.payload);
+            smartSummaryDiagnostics.composite_analytics_response_valid = true;
+            diagnosticRequestId = response.request_id;
             state.response = response;
             renderAnalyticsPresentation(section, response, documentObject);
             results.hidden = false;
@@ -272,19 +329,218 @@ function initializeSection(section, httpClient, documentObject) {
                 insufficient_data: 'اكتمل التحليل، لكن لا تتوفر بيانات كافية للفترة المحددة.',
             };
             displayState('success', successMessages[response.status]);
+            const summary = result?.data?.assistant_summary;
+            smartSummaryDiagnostics.summary_status_completed = isRecord(summary)
+                && summary.status === 'completed';
+            smartSummaryDiagnostics.request_id_matches = isRecord(summary)
+                && summary.request_id === response.request_id;
+            smartSummaryDiagnostics.language_is_arabic = isRecord(summary) && summary.language === 'ar';
+            smartSummaryDiagnostics.explanation_nonblank_within_bounds = isRecord(summary)
+                && typeof summary.explanation === 'string'
+                && summary.explanation.trim() !== ''
+                && summary.explanation.length <= 8000;
+            smartSummaryDiagnostics.facts_array_valid = isRecord(summary)
+                && Array.isArray(summary.facts) && summary.facts.length <= 10;
+            smartSummaryDiagnostics.referenced_fact_ids_array_valid = isRecord(summary)
+                && Array.isArray(summary.referenced_fact_ids) && summary.referenced_fact_ids.length <= 10;
+            smartSummaryDiagnostics.error_category_is_null = isRecord(summary)
+                && summary.error_category === null;
+            try {
+                renderSmartSummary(
+                    smartSummary,
+                    summary,
+                    response.request_id,
+                    documentObject,
+                );
+                smartSummaryDiagnostics.rendering_completed_without_exception = true;
+            } catch {
+                try { setSmartSummaryState(smartSummary, 'error'); } catch { /* Never let summary rendering hide analytics. */ }
+            }
         } catch (error) {
             if (sequence !== state.sequence || controller.signal.aborted || isCanceledRequest(error)) return;
             state.response = null;
             displayState('error', errorMessage(error));
+            try { setSmartSummaryState(smartSummary, 'error'); } catch { /* Summary is optional. */ }
         } finally {
             if (sequence === state.sequence) {
                 state.controller = null;
                 updateSubmitAvailability();
             }
+            await logSmartSummaryDiagnostics(diagnosticRequestId, smartSummaryDiagnostics);
         }
     });
 
     return state;
+}
+
+async function logSmartSummaryDiagnostics(requestId, diagnostics) {
+    try {
+        let correlationId = null;
+        if (typeof requestId === 'string'
+            && globalThis.crypto?.subtle
+            && typeof globalThis.TextEncoder === 'function') {
+            const digest = await globalThis.crypto.subtle.digest(
+                'SHA-256',
+                new globalThis.TextEncoder().encode(requestId),
+            );
+            correlationId = [...new Uint8Array(digest)]
+                .map((byte) => byte.toString(16).padStart(2, '0'))
+                .join('')
+                .slice(0, 16);
+        }
+        console.info('intelligence.smart_summary.frontend_diagnostic', {
+            event: 'intelligence.smart_summary.frontend_diagnostic',
+            correlation_id: correlationId,
+            ...diagnostics,
+        });
+    } catch {
+        // Diagnostics must never change the user-visible result.
+    }
+}
+
+function setSmartSummaryState(elements, state) {
+    const safely = (operation) => { try { operation(); } catch { /* Each summary node is optional to analytics. */ } };
+    if (state !== 'completed') {
+        if (elements.explanation) safely(() => { elements.explanation.textContent = ''; });
+        if (elements.facts) safely(() => elements.facts.replaceChildren());
+        if (elements.references) safely(() => { elements.references.hidden = true; });
+    }
+    if (elements.empty) safely(() => { elements.empty.hidden = state !== 'empty'; });
+    if (elements.loading) safely(() => { elements.loading.hidden = state !== 'loading'; });
+    if (elements.error) safely(() => { elements.error.hidden = state !== 'error'; });
+    if (elements.completed) safely(() => { elements.completed.hidden = state !== 'completed'; });
+}
+
+function renderSmartSummary(elements, summary, expectedRequestId, documentObject) {
+    if (!isCompletedAssistantSummary(summary, expectedRequestId)) {
+        setSmartSummaryState(elements, 'error');
+        return;
+    }
+
+    const factsById = new Map();
+    const duplicateFactIds = new Set();
+    for (const fact of summary.facts) {
+        if (!isRenderableAssistantFact(fact)) continue;
+        if (factsById.has(fact.fact_id)) {
+            factsById.delete(fact.fact_id);
+            duplicateFactIds.add(fact.fact_id);
+        } else if (!duplicateFactIds.has(fact.fact_id)) {
+            factsById.set(fact.fact_id, fact);
+        }
+    }
+    const referencedFacts = [];
+    const seenReferences = new Set();
+    for (const factId of summary.referenced_fact_ids) {
+        if (typeof factId !== 'string' || !FACT_ID_PATTERN.test(factId) || seenReferences.has(factId)) continue;
+        seenReferences.add(factId);
+        const fact = duplicateFactIds.has(factId) ? null : factsById.get(factId);
+        if (fact) referencedFacts.push(fact);
+    }
+
+    elements.explanation.textContent = summary.explanation;
+    const factItems = referencedFacts.map((fact) => {
+        const item = documentObject.createElement('li');
+        item.textContent = formatAssistantFact(fact);
+        return item;
+    });
+    elements.facts.replaceChildren(...factItems);
+    elements.references.hidden = factItems.length === 0;
+    setSmartSummaryState(elements, 'completed');
+}
+
+function isCompletedAssistantSummary(summary, expectedRequestId) {
+    return isRecord(summary)
+        && summary.status === 'completed'
+        && summary.request_id === expectedRequestId
+        && typeof summary.request_id === 'string'
+        && UUID_PATTERN.test(summary.request_id)
+        && summary.language === 'ar'
+        && typeof summary.explanation === 'string'
+        && summary.explanation.trim() !== ''
+        && summary.explanation.length <= 8000
+        && Array.isArray(summary.facts)
+        && summary.facts.length <= 10
+        && Array.isArray(summary.referenced_fact_ids)
+        && summary.referenced_fact_ids.length <= 10
+        && summary.error_category === null;
+}
+
+function isRenderableAssistantFact(fact) {
+    if (!isRecord(fact)
+        || typeof fact.fact_id !== 'string'
+        || !FACT_ID_PATTERN.test(fact.fact_id)
+        || !isRecord(fact.value)
+        || !(fact.unit === null || fact.unit === undefined || ALLOWED_FACT_UNITS.has(fact.unit))) return false;
+
+    const { fact_type: type, value } = fact;
+    if (type === 'reading_count') {
+        return value.kind === 'count'
+            && Object.hasOwn(COUNT_LABELS, value.metric)
+            && (fact.unit === null || fact.unit === undefined)
+            && isNonNegativeInteger(value.value)
+            && value.value <= 1_000_000;
+    }
+    if (type === 'statistic') {
+        return value.kind === 'statistic'
+            && Object.hasOwn(MEASUREMENT_LABELS, value.metric)
+            && fact.unit === MEASUREMENT_UNITS[value.metric]
+            && ['complete', 'partial', 'insufficient_data'].includes(value.status)
+            && isNonNegativeInteger(value.reading_count)
+            && value.reading_count <= 1_000_000
+            && ['mean', 'minimum', 'maximum'].some((field) => isNullableDecimalText(value[field]))
+            && value.reading_count >= 2;
+    }
+    if (type === 'trend') {
+        return value.kind === 'trend'
+            && Object.hasOwn(MEASUREMENT_LABELS, value.metric)
+            && fact.unit === MEASUREMENT_UNITS[value.metric]
+            && value.status === 'complete'
+            && ['increasing', 'decreasing', 'stable'].includes(value.direction)
+            && isDecimalText(value.delta)
+            && (value.percent_delta === null || isDecimalText(value.percent_delta))
+            && isNonNegativeInteger(value.current_count) && value.current_count >= 2
+            && isNonNegativeInteger(value.comparison_count) && value.comparison_count >= 2;
+    }
+    if (type === 'quality') {
+        return value.kind === 'quality'
+            && (fact.unit === null || fact.unit === undefined)
+            && Array.isArray(value.warnings)
+            && value.warnings.length > 0
+            && value.warnings.every((warning) => ['incomplete_current_day', 'duplicate_timestamps', 'insufficient_data'].includes(warning));
+    }
+    return false;
+}
+
+function formatAssistantFact(fact) {
+    const { fact_type: type, value, unit } = fact;
+    if (type === 'reading_count') return `${COUNT_LABELS[value.metric]}: ${value.value}`;
+    if (type === 'statistic') {
+        const fields = [
+            ['mean', 'المتوسط'], ['minimum', 'الحد الأدنى'], ['maximum', 'الحد الأعلى'],
+        ].filter(([key]) => value[key] !== null && value[key] !== undefined)
+            .map(([key, label]) => `${label}: ${value[key]} ${unit}`);
+        return `${MEASUREMENT_LABELS[value.metric]} (${value.reading_count} قراءة)؛ ${fields.join('؛ ')}`;
+    }
+    if (type === 'trend') {
+        const directions = { increasing: 'اتجاه تصاعدي', decreasing: 'اتجاه تنازلي', stable: 'اتجاه مستقر' };
+        const samples = `${value.current_count} / ${value.comparison_count}`;
+        const percent = value.percent_delta === null ? '' : `؛ التغير النسبي: ${value.percent_delta}%`;
+        return `${MEASUREMENT_LABELS[value.metric]}: ${directions[value.direction]}؛ التغير: ${value.delta} ${unit}${percent}؛ عدد القراءات (الحالية/المقارنة): ${samples}`;
+    }
+    const warnings = {
+        incomplete_current_day: 'الفترة الحالية غير مكتملة',
+        duplicate_timestamps: 'توجد طوابع زمنية مكررة',
+        insufficient_data: 'البيانات غير كافية لبعض المؤشرات',
+    };
+    return `ملاحظات جودة البيانات: ${value.warnings.map((warning) => warnings[warning]).join('؛ ')}`;
+}
+
+function isDecimalText(value) {
+    return typeof value === 'string' && DECIMAL_TEXT_PATTERN.test(value);
+}
+
+function isNullableDecimalText(value) {
+    return value === null || isDecimalText(value);
 }
 
 export function renderAnalyticsPresentation(section, response, documentObject = globalThis.document) {
