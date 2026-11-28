@@ -115,8 +115,9 @@ SP-003 testing must provide evidence that:
     concurrent requests.
 9.  Optional-data changes do not damage role profiles.
 10. Audit and integration behavior is reliable and traceable.
-11. No clinical, monitoring, consent, or Care Network authority is
-    inferred from profile access.
+11. V1 creator authorization is assigned through the active Care Network
+    relationship and remains limited to that patient; profile access by
+    itself grants no clinical authority.
 12. The implementation does not introduce unapproved lifecycle
     operations or deferred V2 functionality.
 
@@ -784,9 +785,14 @@ Tests MUST verify that:
 
 Tests MUST verify that:
 
--   Patient Profile creation does not create a Care Network
-    relationship.
--   `created_by_user_id` does not grant Healthcare access.
+-   On-behalf Patient Profile creation assigns the creator an active
+    Care Network relationship and every existing patient-care permission.
+-   The relationship and permissions are scoped to the created patient,
+    and replay does not duplicate assignments.
+-   `created_by_user_id` is not itself used by healthcare modules to
+    authorize access; access is evaluated through Care Network contracts.
+-   Other caregivers receive no automatic access and retain the existing
+    invitation/approval workflow.
 -   Caregiver role does not grant Monitoring access.
 -   Patient Profile visibility does not expose diagnoses, medications,
     allergies, or readings.
@@ -1134,8 +1140,10 @@ functionality is unnecessary; it reflects the approved MVP boundary.
   Privacy                             Patient list excludes phone numbers
                                       and addresses
 
-  Consent boundary                    Creator attribution is not consent
-                                      or Care Network authorization
+  V1 primary caregiver               Creator receives an active, patient-
+                                      scoped relationship and full existing
+                                      permission set; other caregivers do
+                                      not receive automatic access
 
   Clinical boundary                   Profile access does not grant
                                       Healthcare or Monitoring access

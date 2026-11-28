@@ -15,9 +15,9 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#0D9488">
-    <script>document.documentElement.dataset.theme=localStorage.getItem('sanad-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')</script>
-    <title>{{ $title }} | SANAD AI</title>
+    <meta name="theme-color" content="#174A45">
+    <script>document.documentElement.dataset.theme=localStorage.getItem('sanad-theme')||'light';if(localStorage.getItem('sanad-sidebar-collapsed')==='true')document.documentElement.dataset.sidebar='collapsed'</script>
+    <title>{{ $title }} | SANAD Care</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body class="dashboard-body">

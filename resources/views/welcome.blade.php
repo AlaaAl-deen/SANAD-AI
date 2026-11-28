@@ -11,11 +11,11 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#0D9488">
-    <meta name="description" content="منصة سند لمتابعة الرعاية الصحية المنزلية وتنظيمها مع العائلة.">
+    <meta name="description" content="سند كير منصة لمتابعة الرعاية الصحية المنزلية وتنظيمها مع العائلة.">
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="icon" href="/icons/sanad-192.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="/icons/sanad-192.png">
-    <title>SANAD AI | رعاية صحية منزلية منظمة</title>
+    <title>سند كير | رعاية صحية منزلية منظمة</title>
     <script>document.documentElement.dataset.theme=localStorage.getItem('sanad-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')</script>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
@@ -23,9 +23,9 @@
     <a class="skip-link" href="#main-content">تجاوز إلى المحتوى</a>
     <header class="site-header">
         <nav class="container nav" aria-label="التنقل الرئيسي">
-            <a class="brand" href="/" aria-label="SANAD AI، الرئيسية">
+            <a class="brand" href="/" aria-label="SANAD Care، الرئيسية">
                 <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="14" fill="#0D9488"/><path fill="#E6F5F2" d="M24 8C16 8 10 14 10 22c0 12 14 20 14 20s14-8 14-20C38 14 32 8 24 8Zm0 18a6 6 0 1 1 0-12 6 6 0 0 1 0 12Z"/><path fill="#fff" d="M21 17h6v4h4v6h-4v4h-6v-4h-4v-6h4v-4Z"/></svg>
-                <span>SANAD AI</span>
+                <span dir="ltr">SANAD Care</span>
             </a>
             <div class="nav-links">
                 <a class="nav-link" href="#main-content">الرئيسية</a><a class="nav-link" href="#about">عن سند</a><a class="nav-link" href="#features">المميزات</a>
@@ -60,10 +60,10 @@
             <article class="card"><div class="feature-art"><svg viewBox="0 0 100 100" fill="none" aria-hidden="true"><path d="M26 68h48l-6-8V42c0-11-7-18-18-18s-18 7-18 18v18l-6 8Z" fill="#fff" stroke="#0D9488" stroke-width="5" stroke-linejoin="round"/><path d="M43 77c4 6 10 6 14 0" stroke="#0D9488" stroke-width="5" stroke-linecap="round"/><circle cx="72" cy="25" r="9" fill="#D97706"/></svg></div><h3>التنبيهات والتذكيرات</h3><p>تابع التذكيرات والتنبيهات المرتبطة بمواعيد الرعاية والأدوية.</p></article>
         </div></div></section>
         <section class="section" id="about"><div class="container"><div class="section-heading"><span class="eyebrow">كيف يعمل سند</span><h2>خطوات واضحة لبداية منظمة</h2><p>ابدأ من الأساسيات ثم حافظ على متابعة الرعاية ضمن العائلة.</p></div><div class="steps"><article class="step"><span class="step-number">١</span><h3>أنشئ حسابك وأضف ملف المريض.</h3><p>ابدأ ببيانات الرعاية التي تخصك أو تخص أحد أفراد أسرتك.</p></article><article class="step"><span class="step-number">٢</span><h3>نظّم بياناتك الصحية وأدويتك.</h3><p>رتّب المعلومات التي تحتاجها في متابعة الرعاية اليومية.</p></article><article class="step"><span class="step-number">٣</span><h3>تابع الرعاية مع أفراد الأسرة المصرح لهم.</h3><p>شارك المتابعة مع الأشخاص المعنيين ضمن شبكة رعاية منظمة.</p></article></div></div></section>
-        <section class="section section--soft"><div class="container"><div class="section-heading"><span class="eyebrow">لماذا SANAD AI</span><h2>لأن الرعاية اليومية تحتاج إلى وضوح وتنسيق</h2><p>سند يجمع عناصر المتابعة والتنظيم الأسري في تجربة هادئة وسهلة الفهم.</p></div><div class="value-grid"><article class="value"><h3>متابعة منظمة</h3><p>احتفظ بمسار الرعاية اليومي واضحًا وسهل الرجوع إليه.</p></article><article class="value"><h3>رعاية تتمحور حول العائلة</h3><p>يساعد على تنسيق الأدوار بين أفراد الأسرة ومقدمي الرعاية المصرح لهم.</p></article><article class="value"><h3>معلومات في مكان واحد</h3><p>رتّب التفاصيل الصحية المرتبطة بالرعاية دون تشتيت.</p></article><article class="value"><h3>تنظيم أفضل للأدوية</h3><p>حافظ على مواعيد الأدوية ضمن خطة متابعة سهلة القراءة.</p></article></div></div></section>
+        <section class="section section--soft"><div class="container"><div class="section-heading"><span class="eyebrow">لماذا سند كير</span><h2>لأن الرعاية اليومية تحتاج إلى وضوح وتنسيق</h2><p>سند كير يجمع عناصر المتابعة والتنظيم الأسري في تجربة هادئة وسهلة الفهم.</p></div><div class="value-grid"><article class="value"><h3>متابعة منظمة</h3><p>احتفظ بمسار الرعاية اليومي واضحًا وسهل الرجوع إليه.</p></article><article class="value"><h3>رعاية تتمحور حول العائلة</h3><p>يساعد على تنسيق الأدوار بين أفراد الأسرة ومقدمي الرعاية المصرح لهم.</p></article><article class="value"><h3>معلومات في مكان واحد</h3><p>رتّب التفاصيل الصحية المرتبطة بالرعاية دون تشتيت.</p></article><article class="value"><h3>تنظيم أفضل للأدوية</h3><p>حافظ على مواعيد الأدوية ضمن خطة متابعة سهلة القراءة.</p></article></div></div></section>
         <section class="section"><div class="container"><div class="cta-panel"><h2>ابدأ رحلة رعاية أكثر تنظيمًا مع سند</h2><p>لأن الاهتمام بصحة العائلة يبدأ بالمتابعة والتنظيم.</p><a class="button" href="{{ $registrationDestination }}">{{ $registrationActionLabel }}</a></div></div></section>
     </main>
-    <footer class="site-footer"><div class="container"><div class="footer-grid"><div><a class="brand" href="/"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="14" fill="#0D9488"/><path fill="#fff" d="M21 17h6v4h4v6h-4v4h-6v-4h-4v-6h4v-4Z"/></svg><span>SANAD AI</span></a><p class="footer-copy">Real Problems. Smart Solutions.<br>منصة عائلية لتنظيم متابعة الرعاية الصحية المنزلية.</p></div><div class="footer-links"><a href="#main-content">الرئيسية</a><a href="#about">عن سند</a><a href="#features">المميزات</a><a href="{{ $accountDestination }}">{{ $accountActionLabel }}</a><a href="{{ $registrationDestination }}">{{ $registrationActionLabel }}</a></div></div><p class="copyright">© {{ date('Y') }} SANAD AI. جميع الحقوق محفوظة.</p></div></footer>
+    <footer class="site-footer"><div class="container"><div class="footer-grid"><div><a class="brand" href="/" aria-label="SANAD Care، الرئيسية"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="14" fill="#0D9488"/><path fill="#fff" d="M21 17h6v4h4v6h-4v4h-6v-4h-4v-6h4v-4Z"/></svg><span dir="ltr">SANAD Care</span></a><p class="footer-copy">Calm care, coordinated around family.<br>منصة سند كير لتنظيم متابعة الرعاية الصحية المنزلية.</p></div><div class="footer-links"><a href="#main-content">الرئيسية</a><a href="#about">عن سند</a><a href="#features">المميزات</a><a href="{{ $accountDestination }}">{{ $accountActionLabel }}</a><a href="{{ $registrationDestination }}">{{ $registrationActionLabel }}</a></div></div><p class="copyright">© {{ date('Y') }} SANAD Care. جميع الحقوق محفوظة.</p></div></footer>
     <aside class="install-bar" data-install-bar aria-live="polite"><p class="install-copy">ثبّت سند للوصول الأسرع من شاشتك الرئيسية.</p><button class="button button-primary" type="button" data-install-button>تثبيت</button><button class="install-dismiss" type="button" data-install-dismiss aria-label="إغلاق">×</button></aside>
 </body>
 </html>

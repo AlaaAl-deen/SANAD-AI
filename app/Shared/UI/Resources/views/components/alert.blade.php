@@ -19,7 +19,7 @@
 
 <div
     @if ($isAssertive) role="alert" @else role="status" aria-live="polite" @endif
-    class="rounded-md border px-4 py-3 text-sm {{ $styles[$resolvedType] }}"
+    @class(['ui-alert', 'ui-alert--'.$resolvedType, 'rounded-md border px-4 py-3 text-sm', $styles[$resolvedType]])
 >
     @if ($title !== null && $title !== '')
         <p class="font-semibold">{{ $title }}</p>

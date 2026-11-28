@@ -10,12 +10,14 @@ use App\Modules\CareNetwork\Domain\PermissionGroup;
 use App\Modules\CareNetwork\Models\CareInvitation;
 use App\Modules\CareNetwork\Models\CareRelationship;
 use App\Modules\CareNetwork\Models\CareRelationshipPermission;
+use App\Modules\CareNetwork\Listeners\AssignPrimaryCaregiverRelationship;
 use App\Modules\Identity\Contracts\AccountDirectoryContract;
 use App\Modules\Identity\Contracts\ActiveAccountContract;
 use App\Modules\UserManagement\Application\CaregiverProfileManager;
 use App\Modules\UserManagement\Application\PatientProfileManager;
 use App\Modules\UserManagement\Contracts\InitialRoleSelectionContract;
 use App\Modules\UserManagement\Contracts\PatientAuthorizationProfileContract;
+use App\Modules\UserManagement\Events\PatientProfileCreatedOnBehalf;
 use App\Modules\UserManagement\Models\AuthorizedRepresentativeAssignment;
 use App\Modules\UserManagement\Models\PatientProfile;
 use App\Modules\UserManagement\Models\PersonalProfile;
@@ -321,7 +323,7 @@ class CareRelationshipAccessAuthorizationTest extends MySqlIntegrationTestCase
         $this->assertSame(CareRelationshipStatus::Active->value, $active->fresh()->status);
     }
 
-    public function test_representative_has_no_patient_self_or_health_data_privilege_without_an_explicit_rule(): void
+    public function test_profile_creator_is_primary_caregiver_with_complete_patient_scoped_permissions(): void
     {
         $representative = $this->caregiver();
         $createdOnBehalf = app(PatientProfileManager::class)->createForAnotherPerson((int) $representative->id, [
@@ -333,8 +335,48 @@ class CareRelationshipAccessAuthorizationTest extends MySqlIntegrationTestCase
         $this->actingAs($representative);
 
         $this->assertFalse($access->allowsPatientSelfAccess($representative, (int) $createdOnBehalf->id));
-        $this->assertFalse($access->allows($representative, (int) $createdOnBehalf->id, PermissionGroup::HealthDataView->value));
-        $this->assertSame(0, CareRelationship::query()->count());
+        $relationship = CareRelationship::query()->where('patient_profile_id', $createdOnBehalf->id)
+            ->where('caregiver_user_id', $representative->id)->firstOrFail();
+        $this->assertSame(CareRelationshipStatus::Active->value, $relationship->status);
+        $this->assertEqualsCanonicalizing(
+            PermissionGroup::primaryCaregiverSet(),
+            $relationship->permissionGroups()->pluck('permission_group')->all(),
+        );
+        app(AssignPrimaryCaregiverRelationship::class)->handle(new PatientProfileCreatedOnBehalf(
+            patientProfileId: (int) $createdOnBehalf->id,
+            creatorUserId: (int) $representative->id,
+        ));
+        $this->assertSame(1, CareRelationship::query()->where('patient_profile_id', $createdOnBehalf->id)->count());
+        $this->assertSame(count(PermissionGroup::primaryCaregiverSet()), CareRelationshipPermission::query()
+            ->where('care_relationship_id', $relationship->id)->count());
+        $this->assertTrue(app(PatientDataAccessContract::class)->hasActiveRelationship($representative, (int) $createdOnBehalf->id));
+        foreach (PermissionGroup::cases() as $permission) {
+            $this->assertTrue($access->allowsCaregiverPermission($representative, (int) $createdOnBehalf->id, $permission));
+        }
+        $otherCaregiver = $this->caregiver();
+        $this->assertFalse(app(PatientDataAccessContract::class)->hasActiveRelationship($otherCaregiver, (int) $createdOnBehalf->id));
+        foreach (PermissionGroup::cases() as $permission) {
+            $this->assertFalse(app(PatientDataAccessContract::class)->allowsCaregiverPermission($otherCaregiver, (int) $createdOnBehalf->id, $permission));
+        }
+
+        $unrelatedPatient = $this->patientCreatedOnBehalf($this->caregiver());
+        $this->assertFalse($access->hasActiveRelationship($representative, (int) $unrelatedPatient->id));
+        foreach (PermissionGroup::cases() as $permission) {
+            $this->assertFalse($access->allowsCaregiverPermission($representative, (int) $unrelatedPatient->id, $permission));
+        }
+        $this->assertSame(2, CareRelationship::query()->count());
+    }
+
+    public function test_profile_creator_can_open_workspace_and_healthcare_pages(): void
+    {
+        $creator = $this->caregiver();
+        $patient = $this->patientCreatedOnBehalf($creator);
+        $this->actingAs($creator);
+
+        $this->get(route('patient-workspace.show', ['patientProfile' => $patient->id]))->assertOk();
+        $this->get(route('health-data.index', ['patientProfile' => $patient->id]))->assertOk();
+        $this->get(route('medication-management.index', ['patientProfile' => $patient->id]))->assertOk();
+        $this->get(route('medication-adherence.doses.index', ['patientProfile' => $patient->id]))->assertOk();
     }
 
     public function test_authorization_fails_closed_when_identity_cannot_verify_account_status(): void

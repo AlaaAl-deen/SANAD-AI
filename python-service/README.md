@@ -1,6 +1,6 @@
 # SANAD AI Intelligence Service
 
-Independent FastAPI foundation for the SANAD AI monorepo. This service does not connect to Laravel or a database. Analytics and Gemini integration are not included in this phase.
+Independent FastAPI foundation for the SANAD Care monorepo. The service retains its technical name, SANAD AI Intelligence Service, and does not connect to Laravel or a database. Analytics and Gemini integration are not included in this phase.
 
 ## Requirements
 

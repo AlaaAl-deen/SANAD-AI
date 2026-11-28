@@ -50,7 +50,7 @@ The architecture does not include:
 - Account authentication, credentials, sessions, or account lifecycle.
 - Writing or managing `users.status`.
 - RBAC implementation or role/permission storage.
-- Care Network invitations, relationships, consent, or delegation.
+- Care Network invitation workflow implementation, consent workflows, or advanced delegation. UserManagement publishes the on-behalf creation event; Care Network consumes it to create the V1 primary-caregiver relationship and patient-scoped permissions.
 - Clinical records, diagnoses, medications, allergies, measurements, or alerts.
 - Profile lifecycle status, archival, or hard deletion.
 - Existing Patient Profile to account linking or duplicate-person matching.
@@ -133,7 +133,7 @@ The architecture must support:
 
 - No account-status writes in SP-003.
 - No RBAC schema or role assignment implementation in UserManagement.
-- No Care Network or clinical table access.
+- No direct Care Network or clinical table access. V1 creator assignment is performed by Care Network in response to the published on-behalf profile event.
 - No profile lifecycle transitions or hard-delete workflows.
 - No account-linking or automatic duplicate matching.
 - No unapproved expansion of administrative edit permissions.
@@ -238,8 +238,9 @@ UserManagement may depend on stable published contracts from:
 - Identity: account identity and registration-completed integration.
 - AccessControl: authorization/permission decisions.
 - Audit: audit recording contract.
+- Care Network: profile-creation event contract only; Care Network owns relationship and permission persistence.
 
-Other modules must not depend on UserManagement internals. If another module needs profile information, it must consume an explicitly published UserManagement query contract or application-facing interface.
+Other modules must not depend on UserManagement internals. If another module needs profile information, it must consume an explicitly published UserManagement query contract or application-facing interface. Care Network may consume the published `PatientProfileCreatedOnBehalf` event to apply the approved V1 creator policy.
 
 ## 4.4 Forbidden Dependencies
 
@@ -249,6 +250,7 @@ UserManagement must not:
 - Modify `users.status` within SP-003.
 - Read or write AccessControl role/permission tables directly.
 - Read or write Care Network tables.
+- Bypass the published on-behalf creation event when applying the approved V1 creator policy.
 - Read or write clinical/monitoring tables.
 - Write Audit storage directly.
 - Send email directly through Laravel Mail.
@@ -590,7 +592,7 @@ SP-003 profile-management flows do not introduce direct email delivery requireme
 
 ## 9.5 Care Network and Healthcare
 
-No direct integration is required for the SP-003 profile-management scope. Profile creation and creator attribution must not create Care Network relationships, consent, or clinical authorization.
+Profile creation for another person dispatches `PatientProfileCreatedOnBehalf` inside the profile transaction. Care Network handles this event by assigning the creator as Primary Family Caregiver and persisting an active, patient-scoped relationship with every existing `PermissionGroup`. The Authorized Representative assignment and Care Network relationship/permissions commit or roll back with profile creation. Healthcare modules continue to enforce their existing authorization contracts. Other caregivers still require the existing invitation/approval workflow. This is the approved V1 onboarding policy; consent, caregiver hierarchy, and delegated authorization are deferred for reassessment in V2.
 
 ---
 
@@ -780,9 +782,9 @@ Every use case receives only the data and permissions needed to perform its oper
 
 Profile-photo fields, upload, storage, delivery, and access are deferred to V2. No photo component or profile-photo field is included in SP-003 MVP.
 
-## 13.5 No Implicit Consent
+## 13.5 V1 Primary Family Caregiver Policy
 
-Neither Patient Profile creation nor creator attribution is consent. Care Network consent and relationship authorization must be implemented by the Care Network domain.
+Creating a Patient Profile for another person automatically assigns the authenticated creator as Primary Family Caregiver for that profile. Care Network persists an active relationship and the complete existing permission set in the same transaction as profile creation. This policy is patient-scoped and does not grant system administration or access to unrelated profiles. Other caregivers continue through explicit invitation and approval. The former V1 no-implicit-consent restriction is superseded by the approved onboarding policy; consent, caregiver hierarchy, and delegated authorization will be reassessed in V2.
 
 ---
 
@@ -835,7 +837,7 @@ UserManagement uses the existing `AuditRecorder` contract and its Fail-Open beha
 | ARCH-012 | `UserRegistrationCompleted` is dispatched after account commit with `user_id` and `occurred_at`; advanced Outbox/retry infrastructure is deferred. | Owner-approved O-011 |
 | ARCH-013 | Profile photos and delivery/access are deferred to V2; no MVP photo fields or flows. | Owner-approved O-005/O-012 |
 | ARCH-014 | No role-profile lifecycle state or hard-delete workflow in MVP. | Approved SP-003 decision |
-| ARCH-015 | Creator attribution is not consent or clinical authorization. | Approved SP-003 decision |
+| ARCH-015 | V1 profile creator is assigned as Primary Family Caregiver with all existing patient-scoped care permissions; other caregivers require invitation/approval. Reassess consent and delegation in V2. | Owner-approved V1 authorization policy |
 
 ---
 

@@ -21,6 +21,12 @@ enum PermissionGroup: string
     }
 
     /** @return list<string> */
+    public static function primaryCaregiverSet(): array
+    {
+        return self::values();
+    }
+
+    /** @return list<string> */
     public static function values(): array
     {
         return array_map(static fn (self $group): string => $group->value, self::cases());

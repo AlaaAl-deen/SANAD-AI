@@ -2,6 +2,9 @@
 
 <header class="dashboard-topbar">
     <div class="dashboard-topbar-start">
+        <button class="dashboard-icon-button dashboard-desktop-sidebar-toggle" type="button" data-dashboard-sidebar-toggle aria-label="طي القائمة الجانبية" aria-expanded="true" title="طي القائمة الجانبية">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14"/><path d="m14 9 3 3-3 3"/></svg>
+        </button>
         <button class="dashboard-icon-button dashboard-mobile-menu-button" type="button" data-dashboard-menu-button aria-label="فتح قائمة التنقل" aria-controls="dashboard-drawer" aria-expanded="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
         </button>

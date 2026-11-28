@@ -133,7 +133,7 @@ class AuthorizedRepresentativeTest extends MySqlIntegrationTestCase
         ]);
     }
 
-    public function test_application_rejects_replaying_an_assignment_for_a_patient(): void
+    public function test_replaying_assignment_for_same_creator_is_idempotent_but_other_creator_is_rejected(): void
     {
         [$representative] = $this->eligibleCaregiver();
         $patient = $this->createSelfPatient();
@@ -144,14 +144,20 @@ class AuthorizedRepresentativeTest extends MySqlIntegrationTestCase
             'assigned_at' => now(),
         ]);
 
+        app(AssignAuthorizedRepresentative::class)->handle(new PatientProfileCreatedOnBehalf(
+            patientProfileId: (int) $patient->id,
+            creatorUserId: (int) $representative->id,
+        ));
+        $this->assertDatabaseCount('authorized_representative_assignments', 1);
+
         try {
             app(AssignAuthorizedRepresentative::class)->handle(new PatientProfileCreatedOnBehalf(
                 patientProfileId: (int) $patient->id,
-                creatorUserId: (int) $representative->id,
+                creatorUserId: (int) User::factory()->create()->id,
             ));
-            $this->fail('A repeated assignment must be rejected.');
+            $this->fail('A different representative must be rejected.');
         } catch (LogicException $exception) {
-            $this->assertSame('A patient profile already has an Authorized Representative.', $exception->getMessage());
+            $this->assertSame('A patient profile already has a different Authorized Representative.', $exception->getMessage());
         }
 
         $this->assertDatabaseCount('authorized_representative_assignments', 1);

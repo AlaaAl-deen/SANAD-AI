@@ -1,4 +1,4 @@
-<x-layouts.dashboard title="ملف مقدم الرعاية" description="إدارة ملفك كمقدم رعاية ضمن شبكة SANAD AI." breadcrumb="الملف الشخصي">
+<x-layouts.dashboard title="ملف مقدم الرعاية" description="إدارة ملفك كمقدم رعاية ضمن شبكة سند كير." breadcrumb="الملف الشخصي">
     <section dir="rtl" class="account-profile-page caregiver-profile-page" aria-labelledby="caregiver-profile-heading">
         <header class="account-profile-header"><div class="account-profile-avatar" aria-hidden="true">♡</div><div><p class="account-profile-eyebrow">شبكة الرعاية</p><h1 id="caregiver-profile-heading">ملف مقدم الرعاية</h1><p>يساعدك هذا الملف على استخدام أدوات الرعاية المتاحة لك.</p></div></header>
         @if (session('status'))<div class="account-profile-alert is-success" role="status">{{ session('status') }}</div>@endif

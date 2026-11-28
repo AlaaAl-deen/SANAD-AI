@@ -44,7 +44,7 @@
 
 <div {{ $attributes->class(['space-y-1']) }}>
     @if ($label !== null && $label !== '')
-        <label for="{{ $fieldId }}" class="block text-sm font-medium text-slate-900">
+        <label for="{{ $fieldId }}" class="ui-form-label block text-sm font-medium text-slate-900">
             {{ $label }}
             @if ($required)
                 <span class="text-red-700" aria-hidden="true">*</span>
@@ -64,6 +64,7 @@
         @if ($describedBy !== '') aria-describedby="{{ $describedBy }}" @endif
         @if ($resolvedError !== null && $resolvedError !== '') aria-invalid="true" @endif
         @class([
+            'ui-form-control',
             'block w-full rounded-md border px-3 py-2 text-sm shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
             'border-red-500 text-slate-900 focus-visible:ring-red-600' => $resolvedError !== null && $resolvedError !== '',
             'border-slate-300 text-slate-900 focus-visible:ring-indigo-600' => $resolvedError === null || $resolvedError === '',
@@ -72,10 +73,10 @@
     />
 
     @if ($hint !== null && $hint !== '')
-        <p id="{{ $hintId }}" class="text-sm text-slate-600">{{ $hint }}</p>
+        <p id="{{ $hintId }}" class="ui-form-hint text-sm text-slate-600">{{ $hint }}</p>
     @endif
 
     @if ($resolvedError !== null && $resolvedError !== '')
-        <p id="{{ $errorId }}" class="text-sm font-medium text-red-700">{{ $resolvedError }}</p>
+        <p id="{{ $errorId }}" class="ui-form-error text-sm font-medium text-red-700">{{ $resolvedError }}</p>
     @endif
 </div>

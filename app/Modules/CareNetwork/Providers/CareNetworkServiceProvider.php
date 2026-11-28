@@ -17,6 +17,8 @@ use App\Modules\CareNetwork\Events\CareInvitationCreated;
 use App\Modules\CareNetwork\Events\CareInvitationResponded;
 use App\Modules\CareNetwork\Events\CareRelationshipTerminated;
 use App\Modules\CareNetwork\Listeners\RecordCareNetworkAuditEvent;
+use App\Modules\CareNetwork\Listeners\AssignPrimaryCaregiverRelationship;
+use App\Modules\UserManagement\Events\PatientProfileCreatedOnBehalf;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
@@ -40,6 +42,7 @@ final class CareNetworkServiceProvider extends ServiceProvider
         Event::listen(CareInvitationCreated::class, [RecordCareNetworkAuditEvent::class, 'invitationCreated']);
         Event::listen(CareInvitationResponded::class, [RecordCareNetworkAuditEvent::class, 'invitationResponded']);
         Event::listen(CareRelationshipTerminated::class, [RecordCareNetworkAuditEvent::class, 'relationshipTerminated']);
+        Event::listen(PatientProfileCreatedOnBehalf::class, AssignPrimaryCaregiverRelationship::class);
 
         if ($this->app->runningInConsole()) {
             $this->commands([ExpireCareInvitations::class]);

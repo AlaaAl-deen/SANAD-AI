@@ -22,12 +22,12 @@
 @endphp
 
 @if ($href)
-    <a href="{{ $href }}" @class(['dashboard-nav-item', 'is-active' => $active]) @if ($active) aria-current="page" @endif>
+    <a href="{{ $href }}" title="{{ $label }}" aria-label="{{ $label }}" @class(['dashboard-nav-item', 'is-active' => $active]) @if ($active) aria-current="page" @endif>
         <svg viewBox="0 0 24 24" aria-hidden="true">{!! $iconMarkup !!}</svg>
         <span>{{ $label }}</span>
     </a>
 @else
-    <span @class(['dashboard-nav-item', 'dashboard-nav-item--unavailable', 'is-active' => $active]) @if ($active) aria-current="page" @endif>
+    <span title="{{ $label }}" aria-label="{{ $label }}" @class(['dashboard-nav-item', 'dashboard-nav-item--unavailable', 'is-active' => $active]) @if ($active) aria-current="page" @endif>
         <svg viewBox="0 0 24 24" aria-hidden="true">{!! $iconMarkup !!}</svg>
         <span>{{ $label }}</span><span class="dashboard-nav-status">{{ $unavailableLabel }}</span>
     </span>

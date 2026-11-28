@@ -22,10 +22,15 @@ class AssignAuthorizedRepresentative
             throw new InvalidArgumentException('The patient profile and representative account IDs must be positive.');
         }
 
-        if (AuthorizedRepresentativeAssignment::query()
+        $existing = AuthorizedRepresentativeAssignment::query()
             ->where('patient_profile_id', $event->patientProfileId)
-            ->exists()) {
-            throw new LogicException('A patient profile already has an Authorized Representative.');
+            ->first();
+        if ($existing !== null) {
+            if ((int) $existing->representative_user_id === $event->creatorUserId) {
+                return;
+            }
+
+            throw new LogicException('A patient profile already has a different Authorized Representative.');
         }
 
         $assignedAt = Carbon::now('UTC');

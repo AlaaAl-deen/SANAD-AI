@@ -14,7 +14,6 @@ document.querySelectorAll('[data-health-utc-timestamp][data-utc-value]').forEach
 
 const root = document.documentElement;
 const savedTheme = localStorage.getItem('sanad-theme');
-const prefersDark = window.matchMedia('(prefers-color-scheme: dark)');
 
 function applyTheme(theme) {
     root.dataset.theme = theme;
@@ -25,7 +24,7 @@ function applyTheme(theme) {
     });
 }
 
-applyTheme(savedTheme || (prefersDark.matches ? 'dark' : 'light'));
+applyTheme(savedTheme || 'light');
 
 document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
     button.addEventListener('click', () => {
@@ -33,10 +32,6 @@ document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
         localStorage.setItem('sanad-theme', theme);
         applyTheme(theme);
     });
-});
-
-prefersDark.addEventListener('change', ({ matches }) => {
-    if (!localStorage.getItem('sanad-theme')) applyTheme(matches ? 'dark' : 'light');
 });
 
 const menuButton = document.querySelector('[data-menu-button]');
@@ -102,11 +97,26 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
 }
 
 const dashboardMenuButton = document.querySelector('[data-dashboard-menu-button]');
+const dashboardSidebarToggle = document.querySelector('[data-dashboard-sidebar-toggle]');
 const dashboardDrawer = document.querySelector('[data-dashboard-drawer]');
 const dashboardOverlay = document.querySelector('[data-dashboard-overlay]');
 const dashboardCloseButton = document.querySelector('[data-dashboard-menu-close]');
 const dashboardWorkspace = document.querySelector('[data-dashboard-workspace]');
 const dashboardSkipLink = document.querySelector('.dashboard-body > .skip-link');
+
+function setDashboardSidebarCollapsed(collapsed) {
+    root.dataset.sidebar = collapsed ? 'collapsed' : 'expanded';
+    dashboardSidebarToggle?.setAttribute('aria-expanded', String(!collapsed));
+    const label = collapsed ? 'توسيع القائمة الجانبية' : 'طي القائمة الجانبية';
+    dashboardSidebarToggle?.setAttribute('aria-label', label);
+    dashboardSidebarToggle?.setAttribute('title', label);
+    localStorage.setItem('sanad-sidebar-collapsed', String(collapsed));
+}
+
+setDashboardSidebarCollapsed(root.dataset.sidebar === 'collapsed');
+dashboardSidebarToggle?.addEventListener('click', () => {
+    setDashboardSidebarCollapsed(root.dataset.sidebar !== 'collapsed');
+});
 
 function dashboardDrawerFocusableElements() {
     return [...(dashboardDrawer?.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [])]

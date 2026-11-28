@@ -143,11 +143,37 @@ function initializeSection(section, httpClient, documentObject) {
         explanation: section.querySelector('[data-smart-summary-explanation]'),
         references: section.querySelector('[data-smart-summary-references]'),
         facts: section.querySelector('[data-smart-summary-facts]'),
+        content: section.querySelector('[data-smart-summary-content]'),
+        toggle: section.querySelector('[data-smart-summary-toggle]'),
     };
 
     if (!period || !customRange || !timezone || !startDate || !endDate || !comparison
         || !submit || !status || !selectionError || !loadingLabel || !readyLabel || !endpoint
         || !results || periodOptions.length === 0) return null;
+
+    if (smartSummary.toggle && smartSummary.content && smartSummary.explanation) {
+        const updateSmartSummaryDisclosure = () => {
+            smartSummary.content.classList.remove('is-collapsed');
+            const explanation = smartSummary.explanation;
+            const lineHeight = Number.parseFloat(documentObject.defaultView?.getComputedStyle(explanation).lineHeight) || 28.8;
+            const hasMoreText = explanation.scrollHeight > lineHeight * 4 + 1;
+            const hasReferences = smartSummary.references && !smartSummary.references.hidden;
+            const needsDisclosure = hasMoreText || hasReferences;
+            smartSummary.toggle.hidden = !needsDisclosure;
+            smartSummary.toggle.setAttribute('aria-expanded', 'false');
+            if (needsDisclosure) {
+                smartSummary.content.classList.add('is-collapsed');
+                smartSummary.toggle.textContent = 'قراءة الملخص الكامل';
+            }
+        };
+        smartSummary.toggle.addEventListener('click', () => {
+            const expanded = smartSummary.toggle.getAttribute('aria-expanded') === 'true';
+            smartSummary.toggle.setAttribute('aria-expanded', String(!expanded));
+            smartSummary.content.classList.toggle('is-collapsed', expanded);
+            smartSummary.toggle.textContent = expanded ? 'قراءة الملخص الكامل' : 'إخفاء التفاصيل';
+        });
+        smartSummary.updateDisclosure = updateSmartSummaryDisclosure;
+    }
 
     const state = {
         phase: 'idle',
@@ -239,6 +265,12 @@ function initializeSection(section, httpClient, documentObject) {
         state.payload = null;
         if (initialEmpty) initialEmpty.hidden = false;
         results.hidden = true;
+        if (smartSummary.content) smartSummary.content.classList.remove('is-collapsed');
+        if (smartSummary.toggle) {
+            smartSummary.toggle.hidden = true;
+            smartSummary.toggle.setAttribute('aria-expanded', 'false');
+            smartSummary.toggle.textContent = 'قراءة الملخص الكامل';
+        }
         try { setSmartSummaryState(smartSummary, 'empty'); } catch { /* Keep analytics controls usable if summary UI fails. */ }
     }
 
@@ -446,6 +478,7 @@ function renderSmartSummary(elements, summary, expectedRequestId, documentObject
     elements.facts.replaceChildren(...factItems);
     elements.references.hidden = factItems.length === 0;
     setSmartSummaryState(elements, 'completed');
+    elements.updateDisclosure?.();
 }
 
 function isCompletedAssistantSummary(summary, expectedRequestId) {

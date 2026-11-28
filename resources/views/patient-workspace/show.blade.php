@@ -10,39 +10,59 @@
             <p>رقم المريض: <bdi>{{ $patient->patientNumber }}</bdi></p>
         </header>
 
-        @if ($navigationContext->canViewHealthData || $navigationContext->canViewMedications || $navigationContext->canViewAdherence)
-            <section class="patient-workspace-overview" aria-labelledby="patient-workspace-overview-heading">
-                <h3 id="patient-workspace-overview-heading">خدمات الرعاية المتاحة</h3>
+        <section class="patient-workspace-overview" id="patient-workspace-overview" aria-labelledby="patient-workspace-overview-heading">
+            @if ($navigationContext->canViewHealthData || $navigationContext->canViewMedications || $navigationContext->canViewAdherence)
+                <a class="patient-workspace-card patient-workspace-card--assistant" href="#patient-workspace-assistant-view" aria-controls="patient-workspace-assistant-view">
+                    <span class="patient-workspace-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18h6m-5 3h4m-5-6.2a6 6 0 1 1 6 0c-.8.6-1 1.2-1 2.2h-4c0-1-.2-1.6-1-2.2Z"/><path d="M12 2v1m8 9h1M3 12H2m15.7-6.7.7-.7M5.6 5.3l-.7-.7"/></svg></span>
+                    <span><strong>مساعد سند الذكي</strong><small>افهم بياناتك الصحية بطريقة أسهل.</small><small class="patient-workspace-card-action-label">تحدث مع المساعد</small></span>
+                    <svg class="patient-workspace-card-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6 6-6-6 6-6"/></svg>
+                </a>
+
+                <h3 id="patient-workspace-overview-heading">خدمات الرعاية</h3>
                 <div class="patient-workspace-grid">
                     @if ($navigationContext->canViewHealthData)
                         <a class="patient-workspace-card" href="{{ route('health-data.index', ['patientProfile' => $patientProfileId]) }}">
-                            <span class="patient-workspace-card-icon" aria-hidden="true">⌁</span>
+                            <span class="patient-workspace-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-5 4 10 2.5-5H21"/></svg></span>
                             <span><strong>القراءات الصحية</strong><small>عرض القراءات الصحية المتاحة للملف.</small></span>
+                            <svg class="patient-workspace-card-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6 6-6-6 6-6"/></svg>
                         </a>
                     @endif
                     @if ($navigationContext->canViewMedications)
                         <a class="patient-workspace-card" href="{{ route('medication-management.index', ['patientProfile' => $patientProfileId]) }}">
-                            <span class="patient-workspace-card-icon" aria-hidden="true">◈</span>
-                            <span><strong>إدارة الأدوية</strong><small>عرض الأدوية والخطط الدوائية المتاحة.</small></span>
+                            <span class="patient-workspace-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 5 11 11a4.2 4.2 0 0 1-6 6L2 11a4.2 4.2 0 0 1 6-6Z"/><path d="m6 15 9-9"/></svg></span>
+                            <span><strong>إدارة الأدوية</strong><small>استعرض الأدوية والخطط الدوائية المتاحة.</small></span>
+                            <svg class="patient-workspace-card-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6 6-6-6 6-6"/></svg>
                         </a>
                     @endif
                     @if ($navigationContext->canViewAdherence)
                         <a class="patient-workspace-card" href="{{ route('medication-adherence.doses.index', ['patientProfile' => $patientProfileId]) }}">
-                            <span class="patient-workspace-card-icon" aria-hidden="true">✓</span>
-                            <span><strong>الالتزام الدوائي</strong><small>متابعة الجرعات والإجراءات المتاحة.</small></span>
+                            <span class="patient-workspace-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4m8-4v4M4 10h16m-9 5 2 2 4-4"/></svg></span>
+                            <span><strong>الالتزام الدوائي</strong><small>تابع الجرعات المسجلة وحالات الالتزام.</small></span>
+                            <svg class="patient-workspace-card-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6 6-6-6 6-6"/></svg>
                         </a>
                     @endif
                 </div>
-            </section>
-        @else
-            <section class="patient-workspace-empty" aria-labelledby="patient-workspace-empty-heading">
-                <h3 id="patient-workspace-empty-heading">لا توجد خدمات رعاية متاحة حالياً</h3>
-                <p>ستظهر الخدمات عندما تكون متاحة لهذا الملف ضمن الصلاحيات المعتمدة.</p>
-            </section>
-        @endif
+
+                @if ($navigationContext->canViewHealthData)
+                    <a class="patient-workspace-card patient-workspace-card--analytics" href="#patient-workspace-analytics-view" aria-controls="patient-workspace-analytics-view">
+                        <span class="patient-workspace-card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19V5m0 14h17"/><path d="m7 15 4-4 3 2 5-6"/></svg></span>
+                        <span><strong>التحليلات الصحية</strong><small>اكتشف الاتجاهات والمؤشرات الصحية وافهم ملخص الحالة.</small></span>
+                        <svg class="patient-workspace-card-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6 6-6-6 6-6"/></svg>
+                    </a>
+                @endif
+            @else
+                <h3 id="patient-workspace-overview-heading">مساحة المريض</h3>
+                <div class="patient-workspace-empty" aria-labelledby="patient-workspace-empty-heading">
+                    <h3 id="patient-workspace-empty-heading">لا توجد خدمات رعاية متاحة حالياً</h3>
+                    <p>ستظهر الخدمات عندما تكون متاحة لهذا الملف ضمن الصلاحيات المعتمدة.</p>
+                </div>
+            @endif
+        </section>
 
         @if ($navigationContext->canViewHealthData)
-            <section class="patient-workspace-analytics" aria-labelledby="patient-workspace-analytics-heading" data-analytics-controls data-analytics-endpoint="{{ route('api.v1.intelligence.analytics.report', ['patientProfile' => $patientProfileId]) }}" aria-busy="false">
+            <section class="patient-workspace-view" id="patient-workspace-analytics-view" aria-labelledby="patient-workspace-analytics-heading" tabindex="-1">
+                <a class="patient-workspace-view-back" href="#patient-workspace-overview">العودة إلى مساحة المريض</a>
+                <section class="patient-workspace-analytics" aria-labelledby="patient-workspace-analytics-heading" data-analytics-controls data-analytics-endpoint="{{ route('api.v1.intelligence.analytics.report', ['patientProfile' => $patientProfileId]) }}" aria-busy="false">
                 <header class="patient-workspace-analytics-heading">
                     <div>
                         <p class="patient-workspace-kicker">ملخص صحي</p>
@@ -50,6 +70,29 @@
                         <p>استعرض ملخص قراءاتك الصحية وتعرّف على التغيرات خلال الفترة التي تختارها.</p>
                     </div>
                 </header>
+
+                <section class="patient-workspace-smart-summary" aria-labelledby="analytics-smart-summary-heading">
+                    <header class="patient-workspace-smart-summary-heading">
+                        <span class="patient-workspace-smart-summary-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 1.5 6.5L20 11l-6.5 1.5L12 19l-1.5-6.5L4 11l6.5-1.5L12 3Z"/><path d="m19 15 .7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7L19 15Z"/></svg></span>
+                        <div>
+                            <h4 id="analytics-smart-summary-heading">الملخص الصحي الذكي</h4>
+                            <p>نظرة مبسطة على الحالة الصحية خلال الفترة المحددة.</p>
+                        </div>
+                    </header>
+                    <p class="patient-workspace-smart-summary-state" data-smart-summary-empty role="status">لا يتوفر ملخص حتى الآن.</p>
+                    <p class="patient-workspace-smart-summary-state" data-smart-summary-loading role="status" aria-live="polite" hidden>جارٍ إعداد الملخص الذكي…</p>
+                    <p class="patient-workspace-smart-summary-state patient-workspace-smart-summary-state--error" data-smart-summary-error role="alert" hidden>تعذر إعداد الملخص الذكي حالياً. يرجى المحاولة لاحقاً.</p>
+                    <div class="patient-workspace-smart-summary-completed" data-smart-summary-completed dir="rtl" aria-live="polite" hidden>
+                        <div class="patient-workspace-smart-summary-content" id="analytics-smart-summary-content" data-smart-summary-content>
+                            <div class="patient-workspace-smart-summary-explanation" data-smart-summary-explanation dir="rtl"></div>
+                            <section class="patient-workspace-smart-summary-references" data-smart-summary-references aria-labelledby="analytics-smart-summary-facts-heading" hidden>
+                                <h5 id="analytics-smart-summary-facts-heading">حقائق استند إليها الملخص</h5>
+                                <ul class="patient-workspace-smart-summary-facts" data-smart-summary-facts></ul>
+                            </section>
+                        </div>
+                        <button class="patient-workspace-smart-summary-toggle" type="button" data-smart-summary-toggle aria-controls="analytics-smart-summary-content" aria-expanded="false" hidden>قراءة الملخص الكامل</button>
+                    </div>
+                </section>
 
                 <div class="patient-workspace-analytics-controls">
                     <div class="patient-workspace-analytics-period">
@@ -66,11 +109,11 @@
                     <fieldset class="patient-workspace-analytics-date-range" id="analytics-custom-date-range" data-analytics-custom-range hidden disabled>
                         <legend>نطاق التاريخ المخصص</legend>
                         <div class="patient-workspace-analytics-date-grid">
-                            <div class="patient-workspace-analytics-field">
+                            <div class="patient-workspace-analytics-date-field">
                                 <label for="analytics-start-date">من تاريخ</label>
                                 <input id="analytics-start-date" name="start_date" type="date" dir="ltr" data-analytics-start-date aria-describedby="analytics-selection-error">
                             </div>
-                            <div class="patient-workspace-analytics-field">
+                            <div class="patient-workspace-analytics-date-field">
                                 <label for="analytics-end-date">إلى تاريخ</label>
                                 <input id="analytics-end-date" name="end_date" type="date" dir="ltr" data-analytics-end-date aria-describedby="analytics-selection-error">
                             </div>
@@ -190,29 +233,13 @@
                     </section>
                 </div>
 
-                <section class="patient-workspace-smart-summary" aria-labelledby="analytics-smart-summary-heading">
-                    <header class="patient-workspace-smart-summary-heading">
-                        <span class="patient-workspace-smart-summary-icon" aria-hidden="true">✦</span>
-                        <div>
-                            <h4 id="analytics-smart-summary-heading">الملخص الذكي</h4>
-                            <p>ملخص مبسط يساعدك على فهم أبرز المعلومات والتغيرات في قراءاتك الصحية.</p>
-                        </div>
-                    </header>
-                    <p class="patient-workspace-smart-summary-state" data-smart-summary-empty role="status">لا يتوفر ملخص حتى الآن.</p>
-                    <p class="patient-workspace-smart-summary-state" data-smart-summary-loading role="status" aria-live="polite" hidden>جارٍ إعداد الملخص الذكي…</p>
-                    <p class="patient-workspace-smart-summary-state patient-workspace-smart-summary-state--error" data-smart-summary-error role="alert" hidden>تعذر إعداد الملخص الذكي حالياً. يرجى المحاولة لاحقاً.</p>
-                    <div class="patient-workspace-smart-summary-completed" data-smart-summary-completed dir="rtl" aria-live="polite" hidden>
-                        <div class="patient-workspace-smart-summary-explanation" data-smart-summary-explanation dir="rtl"></div>
-                        <section class="patient-workspace-smart-summary-references" data-smart-summary-references aria-labelledby="analytics-smart-summary-facts-heading" hidden>
-                            <h5 id="analytics-smart-summary-facts-heading">حقائق استند إليها الملخص</h5>
-                            <ul class="patient-workspace-smart-summary-facts" data-smart-summary-facts></ul>
-                        </section>
-                    </div>
                 </section>
             </section>
         @endif
 
         @if ($navigationContext->canViewHealthData || $navigationContext->canViewMedications || $navigationContext->canViewAdherence)
+            <section class="patient-workspace-view" id="patient-workspace-assistant-view" aria-labelledby="patient-assistant-heading" tabindex="-1">
+                <a class="patient-workspace-view-back" href="#patient-workspace-overview">العودة إلى مساحة المريض</a>
             <section
                 class="patient-workspace-assistant"
                 aria-labelledby="patient-assistant-heading"
@@ -223,7 +250,7 @@
                 dir="rtl"
             >
                 <header class="patient-workspace-assistant-heading">
-                    <span class="patient-workspace-assistant-icon" aria-hidden="true">✦</span>
+                <span class="patient-workspace-assistant-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18h6m-5 3h4m-5-6.2a6 6 0 1 1 6 0c-.8.6-1 1.2-1 2.2h-4c0-1-.2-1.6-1-2.2Z"/><path d="M12 2v1m8 9h1M3 12H2m15.7-6.7.7-.7M5.6 5.3l-.7-.7"/></svg></span>
                     <div>
                         <p class="patient-workspace-assistant-kicker">مساعد سند الذكي</p>
                         <h3 id="patient-assistant-heading">اسأل عن الرعاية الصحية</h3>
@@ -253,6 +280,7 @@
                         <button class="button button-primary" type="submit" data-assistant-submit>إرسال السؤال</button>
                     </div>
                 </form>
+            </section>
             </section>
         @endif
     </section>
