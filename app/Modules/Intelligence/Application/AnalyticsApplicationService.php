@@ -6,6 +6,7 @@ use App\Modules\HealthData\Application\HealthReadingManager;
 use App\Modules\Intelligence\Exceptions\AnalyticsProcessingTimeoutException;
 use App\Modules\Intelligence\Exceptions\AnalyticsResourceLimitException;
 use App\Modules\Intelligence\Exceptions\AnalyticsServiceException;
+use App\Modules\Intelligence\Exceptions\AssistantTurnDeadlineExceededException;
 use App\Modules\Intelligence\Exceptions\InvalidAnalyticsSelectionException;
 use App\Modules\Intelligence\Services\AnalyticsServiceClient;
 use Carbon\CarbonImmutable;
@@ -31,7 +32,12 @@ final class AnalyticsApplicationService
      * @param  array{period: string, timezone: string, start_date?: ?string, end_date?: ?string, include_comparison?: bool}  $selection
      * @return array<string, mixed>
      */
-    public function analyze(Authenticatable $principal, int $patientProfileId, array $selection): array
+    public function analyze(
+        Authenticatable $principal,
+        int $patientProfileId,
+        array $selection,
+        ?AssistantTurnDeadline $deadline = null,
+    ): array
     {
         [$selection, $zone] = $this->validateSelection($selection);
         $asOf = CarbonImmutable::now('UTC');
@@ -118,7 +124,9 @@ final class AnalyticsApplicationService
         );
 
         try {
-            return $this->client->analyze($build['payload']);
+            return $this->client->analyze($build['payload'], $deadline);
+        } catch (AssistantTurnDeadlineExceededException $exception) {
+            throw $exception;
         } catch (AnalyticsProcessingTimeoutException $exception) {
             throw $exception;
         } catch (RuntimeException $exception) {

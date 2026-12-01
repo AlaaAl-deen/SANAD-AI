@@ -13,6 +13,32 @@ class AnalyticsReadingRepository
 {
     public const MAX_READINGS_PER_SET = 10_000;
 
+    /** V2 bounded set retrieval; caller rejects the 10,001st row before submission. */
+    public function assistantAnalyticsPeriodCount(string $metric, int $patientProfileId, DateTimeImmutable $start, DateTimeImmutable $end): int
+    {
+        $model = $metric === 'blood_pressure' ? BloodPressureReading::class : BloodGlucoseReading::class;
+        return $model::query()->where('patient_id',$patientProfileId)->where('timestamp_status','resolved')
+            ->where('measured_at','>=',$this->assistantSqlBoundary($start))->where('measured_at','<',$this->assistantSqlBoundary($end))->count();
+    }
+
+    /** V2 bounded set retrieval; caller rejects the 10,001st row before submission. */
+    public function assistantAnalyticsPeriod(string $metric, int $patientProfileId, DateTimeImmutable $start, DateTimeImmutable $end): array
+    {
+        $model = $metric === 'blood_pressure' ? BloodPressureReading::class : BloodGlucoseReading::class;
+        $columns = $metric === 'blood_pressure'
+            ? ['systolic','diastolic','pulse','unit','measured_at','timestamp_status']
+            : ['value','unit','context','measured_at','timestamp_status'];
+        return $model::query()->select($columns)->where('patient_id',$patientProfileId)
+            ->where('timestamp_status','resolved')->where('measured_at','>=',$this->assistantSqlBoundary($start))
+            ->where('measured_at','<',$this->assistantSqlBoundary($end))
+            ->orderBy('measured_at')->orderBy('id')->limit(self::MAX_READINGS_PER_SET + 1)->get()->all();
+    }
+
+    private function assistantSqlBoundary(DateTimeImmutable $instant): string
+    {
+        return $instant->format('u') === '000000' ? $instant->format('Y-m-d H:i:s') : $instant->format('Y-m-d H:i:s.u');
+    }
+
     /** @return array{readings: list<Model>, total_count: int} */
     public function assistantPeriod(string $metric, int $patientProfileId, DateTimeImmutable $start, DateTimeImmutable $end): array
     {

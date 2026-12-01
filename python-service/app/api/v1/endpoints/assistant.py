@@ -6,14 +6,15 @@ from app.assistant.schemas import (
     AssistantErrorCategory,
     AssistantRequest,
     AssistantResponse,
+    AssistantResponseEnvelope,
     AssistantStatus,
 )
 
 router = APIRouter(tags=["assistant"])
 
 
-@router.post("/assistant", response_model=AssistantResponse)
-async def assistant(request: AssistantRequest, http_request: Request) -> AssistantResponse:
+@router.post("/assistant", response_model=AssistantResponseEnvelope)
+async def assistant(request: AssistantRequest, http_request: Request) -> AssistantResponseEnvelope:
     """Delegate validated input to the lifespan-managed assistant service."""
     service = getattr(http_request.app.state, "assistant_service", None)
     if service is None:

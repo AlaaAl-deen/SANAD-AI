@@ -193,6 +193,45 @@ test('a second question can be sent after a successful response', async () => {
     assert.match(view.elements.messages.textContent, /إجابة 2/);
 });
 
+test('only the returned scoped context token is sent with the next turn and is consumed once', async () => {
+    const token = `${Buffer.from('semantic-reference').toString('base64url')}.${'a'.repeat(64)}`;
+    const requests = [];
+    let calls = 0;
+    const view = fixture({ httpClient: { post: async (_url, body) => {
+        requests.push(body);
+        calls += 1;
+        return { data: calls === 1 ? { ...completed('تم.'), conversation_context: token } : completed('تمت المقارنة.') };
+    } } });
+    view.elements.input.value = 'سؤال التحليل الأول';
+    await view.elements.form.dispatch('submit');
+    view.elements.input.value = 'قارنها بالأسبوع الماضي.';
+    await view.elements.form.dispatch('submit');
+    view.elements.input.value = 'سؤال لاحق';
+    await view.elements.form.dispatch('submit');
+
+    assert.deepEqual(requests, [
+        { message: 'سؤال التحليل الأول' },
+        { message: 'قارنها بالأسبوع الماضي.', context_token: token },
+        { message: 'سؤال لاحق' },
+    ]);
+});
+
+test('changing patient clears semantic context before sending another question', async () => {
+    const token = `${Buffer.from('semantic-reference').toString('base64url')}.${'b'.repeat(64)}`;
+    const requests = [];
+    const view = fixture({ httpClient: { post: async (_url, body) => {
+        requests.push(body);
+        return { data: { ...completed('تم.'), conversation_context: token } };
+    } } });
+    view.elements.input.value = 'سؤال أول';
+    await view.elements.form.dispatch('submit');
+    view.windowObject.location.pathname = '/patients/88/workspace';
+    view.windowObject.dispatch('popstate');
+    view.elements.input.value = 'سؤال مريض آخر';
+    await view.elements.form.dispatch('submit');
+    assert.deepEqual(requests, [{ message: 'سؤال أول' }, { message: 'سؤال مريض آخر' }]);
+});
+
 test('application errors display the Laravel message without breaking the conversation', async () => {
     const view = fixture({ httpClient: { post: async () => ({ data: { status: 'error', message: 'السؤال غير مدعوم حالياً.' } }) } });
     view.elements.input.value = 'اعرض قائمة الأدوية';

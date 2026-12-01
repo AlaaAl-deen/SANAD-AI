@@ -2,8 +2,10 @@
 
 namespace App\Modules\Intelligence\Services;
 
+use App\Modules\Intelligence\Application\AssistantTurnDeadline;
 use App\Modules\Intelligence\Exceptions\AnalyticsProcessingTimeoutException;
 use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
+use App\Modules\Intelligence\Exceptions\AssistantTurnDeadlineExceededException;
 use DateTimeImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
@@ -35,14 +37,11 @@ final class AnalyticsServiceClient
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    public function analyze(array $payload): array
+    public function analyze(array $payload, ?AssistantTurnDeadline $deadline = null): array
     {
         try {
             $apiKey = config('services.intelligence.api_key');
-            if (! is_string($apiKey)
-                || $apiKey === ''
-                || trim($apiKey) !== $apiKey
-                || preg_match('/^[\x21-\x7E]+$/D', $apiKey) !== 1) {
+            if (! ServiceApiKey::isValid($apiKey)) {
                 throw new AnalyticsConfigurationException('Analytics service request failed.');
             }
 
@@ -64,8 +63,10 @@ final class AnalyticsServiceClient
 
         try {
             $response = Http::baseUrl($baseUrl)
-                ->connectTimeout((float) config('services.intelligence.connect_timeout', 2))
-                ->timeout((float) config('services.intelligence.request_timeout', 12))
+                ->connectTimeout($deadline?->boundedTimeout((float) config('services.intelligence.connect_timeout', 2))
+                    ?? (float) config('services.intelligence.connect_timeout', 2))
+                ->timeout($deadline?->boundedTimeout((float) config('services.intelligence.request_timeout', 12))
+                    ?? (float) config('services.intelligence.request_timeout', 12))
                 ->acceptJson()
                 ->asJson()
                 ->withHeaders(['X-Service-API-Key' => $apiKey])
@@ -73,6 +74,8 @@ final class AnalyticsServiceClient
         } catch (ConnectionException) {
             $this->logFailure('connection', true, null, $payload);
             throw new RuntimeException('Analytics service request failed.');
+        } catch (AssistantTurnDeadlineExceededException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             $this->logFailure('unknown', true, null, $payload);
             throw $exception;

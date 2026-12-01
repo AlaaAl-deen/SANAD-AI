@@ -47,8 +47,8 @@ final class AssistantConversationFlowTest extends TestCase
         $sent=[];
         Http::fake(function (Request $request) use (&$sent) {
             $sent[]=['url'=>$request->url(),'data'=>$request->data()];
-            if (str_ends_with($request->url(),'/api/v1/assistant/plan')) {
-                return Http::response(['status'=>'planned','query_type'=>'latest_reading','metric'=>'blood_pressure','start_date'=>null,'end_date'=>null],200);
+            if (str_ends_with($request->url(),'/api/v2/assistant/plan')) {
+                return Http::response($this->legacyPlan('latest_reading','blood_pressure'),200);
             }
             $data=$request->data();
             return Http::response([
@@ -67,7 +67,7 @@ final class AssistantConversationFlowTest extends TestCase
             ->assertJsonPath('facts.0.value.measured_at','2025-01-02T10:15:30Z')
             ->assertJsonPath('explanation','آخر قراءة مسجلة هي 127/83 mmHg بتاريخ 2025-01-02T10:15:30Z.');
         $this->assertCount(2,$sent);
-        $this->assertSame('http://python.test:8001/api/v1/assistant/plan',$sent[0]['url']);
+        $this->assertSame('http://python.test:8001/api/v2/assistant/plan',$sent[0]['url']);
         $this->assertSame('http://python.test:8001/api/v1/assistant',$sent[1]['url']);
         foreach ($sent as $call) {
             $json=json_encode($call['data'],JSON_THROW_ON_ERROR);
@@ -87,7 +87,7 @@ final class AssistantConversationFlowTest extends TestCase
         $access->shouldReceive('allowsPatientSelfAccess')->twice()->with($actor,$patient->id)->andReturn(true,false);
         $access->shouldReceive('allowsCaregiverPermission')->once()->with($actor,$patient->id,PermissionGroup::HealthDataView)->andReturnFalse();
         $this->app->instance(PatientDataAccessContract::class,$access);
-        Http::fake(['*/assistant/plan'=>Http::response(['status'=>'planned','query_type'=>'latest_reading','metric'=>'blood_pressure','start_date'=>null,'end_date'=>null],200)]);
+        Http::fake(['*/assistant/plan'=>Http::response($this->legacyPlan('latest_reading','blood_pressure'),200)]);
         $healthQueries=[];
         \Illuminate\Support\Facades\DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
             if (str_contains($query->sql,'blood_pressure_readings') || str_contains($query->sql,'blood_glucose_readings')) $healthQueries[]=$query->sql;
@@ -122,9 +122,7 @@ final class AssistantConversationFlowTest extends TestCase
         $seen=[];
         Http::fake(function (Request $request) use (&$seen) {
             $data=$request->data(); $seen[]=['url'=>$request->url(),'data'=>$data];
-            if (str_ends_with($request->url(),'/assistant/plan')) return Http::response([
-                'status'=>'planned','query_type'=>'period_readings','metric'=>'blood_pressure','start_date'=>'2025-01-01','end_date'=>'2025-01-01',
-            ],200);
+            if (str_ends_with($request->url(),'/assistant/plan')) return Http::response($this->legacyPlan('period_readings','blood_pressure','2025-01-01','2025-01-01'),200);
             return Http::response([
                 'request_id'=>$data['request_id'],'status'=>'completed','language'=>'ar','facts'=>$data['facts'],
                 'explanation'=>'قراءات اليوم المحدد.','referenced_fact_ids'=>[$data['facts'][0]['fact_id']],'error_category'=>null,
@@ -145,5 +143,11 @@ final class AssistantConversationFlowTest extends TestCase
             ->assertJsonPath('facts.0.value.readings.1.measured_at','2025-01-01T20:59:59Z');
         $this->assertSame('Asia/Aden',$seen[0]['data']['context']['timezone']);
         $this->assertSame(['2025-01-01','2025-01-01'],[$seen[0]['data']['context']['start_date'],$seen[0]['data']['context']['end_date']]);
+    }
+
+    private function legacyPlan(string $queryType, ?string $metric, ?string $start=null, ?string $end=null): array
+    {
+        return ['status'=>'planned','plan_type'=>'legacy','query_type'=>$queryType,'metric'=>$metric,
+            'start_date'=>$start,'end_date'=>$end,'periods'=>[],'operations'=>[]];
     }
 }

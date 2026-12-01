@@ -4,6 +4,7 @@ import logging
 from types import SimpleNamespace
 
 import pytest
+from google import genai
 
 from app.core.config import Settings
 from app.providers.base import ProviderError, ProviderErrorCategory, ProviderRequest
@@ -78,6 +79,22 @@ def request(*, output_schema=None):
         output_schema=output_schema,
         output_token_limit=128,
     )
+
+
+def test_sdk_uses_ten_second_timeout_and_one_attempt(monkeypatch):
+    captured = {}
+    sdk_client = SimpleNamespace(aio=FakeClient(response=response()))
+
+    def make_client(**kwargs):
+        captured.update(kwargs)
+        return sdk_client
+
+    monkeypatch.setattr(genai, "Client", make_client)
+    provider = GeminiProvider(make_settings(timeout=10, api_key="synthetic-test-key"))
+
+    assert provider._sdk_client is sdk_client
+    assert captured["http_options"].timeout == 10_000
+    assert captured["http_options"].retry_options.attempts == 1
 
 
 @pytest.mark.anyio

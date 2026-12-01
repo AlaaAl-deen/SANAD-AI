@@ -16,14 +16,12 @@ def settings_without_env(**values) -> Settings:
     return Settings(_env_file=None, **values)
 
 
-def test_ai_settings_default_to_disabled_gemini_and_bounded_retry():
+def test_ai_settings_default_to_disabled_gemini_and_ten_second_timeout():
     settings = settings_without_env()
 
     assert settings.ai_enabled is False
     assert settings.ai_provider == "gemini"
-    assert settings.ai_timeout_seconds == 20.0
-    assert settings.ai_max_retries == 1
-    assert settings.ai_retry_backoff_seconds == 1.0
+    assert settings.ai_timeout_seconds == 10.0
     assert settings.gemini_api_key is None
     assert settings.gemini_model is None
 
@@ -40,7 +38,7 @@ def test_valid_gemini_settings_are_accepted():
     assert settings.gemini_model == "approved-model"
 
 
-@pytest.mark.parametrize("timeout", [0, -1, 120.1, "not-a-number"])
+@pytest.mark.parametrize("timeout", [0, -1, 10.01, 120.1, "not-a-number"])
 def test_invalid_timeout_values_are_rejected(timeout):
     with pytest.raises(ValidationError):
         settings_without_env(ai_timeout_seconds=timeout)
@@ -51,29 +49,10 @@ def test_boolean_timeout_is_rejected():
         settings_without_env(ai_timeout_seconds=True)
 
 
-@pytest.mark.parametrize("retry_count", [-1, 2, True, "many"])
-def test_invalid_retry_counts_are_rejected(retry_count):
-    with pytest.raises(ValidationError):
-        settings_without_env(ai_max_retries=retry_count)
-
-
-@pytest.mark.parametrize("backoff", [-0.1, 10.1, "later"])
-def test_invalid_retry_backoff_values_are_rejected(backoff):
-    with pytest.raises(ValidationError):
-        settings_without_env(ai_retry_backoff_seconds=backoff)
-
-
-def test_boolean_retry_backoff_is_rejected():
-    with pytest.raises(ValidationError):
-        settings_without_env(ai_retry_backoff_seconds=False)
-
-
 def test_ai_settings_load_uppercase_environment_names(monkeypatch):
     monkeypatch.setenv("AI_ENABLED", "true")
     monkeypatch.setenv("AI_PROVIDER", "gemini")
-    monkeypatch.setenv("AI_TIMEOUT_SECONDS", "25")
-    monkeypatch.setenv("AI_MAX_RETRIES", "1")
-    monkeypatch.setenv("AI_RETRY_BACKOFF_SECONDS", "2.5")
+    monkeypatch.setenv("AI_TIMEOUT_SECONDS", "10")
     monkeypatch.setenv("GEMINI_API_KEY", "placeholder-secret")
     monkeypatch.setenv("GEMINI_MODEL", "approved-model")
 
@@ -81,9 +60,7 @@ def test_ai_settings_load_uppercase_environment_names(monkeypatch):
 
     assert settings.ai_enabled is True
     assert settings.ai_provider == "gemini"
-    assert settings.ai_timeout_seconds == 25
-    assert settings.ai_max_retries == 1
-    assert settings.ai_retry_backoff_seconds == 2.5
+    assert settings.ai_timeout_seconds == 10
     assert settings.gemini_model == "approved-model"
 
 

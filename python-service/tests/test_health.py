@@ -1,4 +1,5 @@
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 from app.core.config import Settings
 from app.schemas.common import HealthResponse
@@ -26,6 +27,42 @@ async def test_health_endpoint_returns_expected_schema(client) -> None:
     }
     assert HealthResponse.model_validate(response.json())
     assert set(response.json()) == {"service", "status", "version"}
+
+
+async def test_health_endpoint_remains_liveness_only_when_ai_is_enabled(anyio_backend) -> None:
+    from app.main import create_app
+
+    class FakeProvider:
+        calls = 0
+
+        async def generate(self, request):
+            self.calls += 1
+            raise AssertionError("health checks must not call the provider")
+
+    provider = FakeProvider()
+    application = create_app(
+        settings=Settings(
+            _env_file=None,
+            ai_enabled=True,
+            ai_provider="fake",
+            service_api_key="synthetic-test-service-key",
+        ),
+        provider_factories={"fake": lambda settings: provider},
+    )
+    async with application.router.lifespan_context(application):
+        async with AsyncClient(
+            transport=ASGITransport(app=application),
+            base_url="http://testserver",
+        ) as test_client:
+            response = await test_client.get("/api/v1/health")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "service": "SANAD AI Intelligence Service",
+        "status": "ok",
+        "version": "0.1.0",
+    }
+    assert provider.calls == 0
 
 
 async def test_root_endpoint_returns_service_information(client) -> None:

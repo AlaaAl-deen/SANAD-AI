@@ -17,18 +17,26 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        $middleware->statefulApi();
-        $middleware->prepend(ForceJsonResponse::class);
-        $middleware->redirectGuestsTo(fn (Request $request): string => route('identity.login'));
+    $middleware->trustProxies(
+        at: '*',
+        headers: Request::HEADER_X_FORWARDED_FOR
+            | Request::HEADER_X_FORWARDED_HOST
+            | Request::HEADER_X_FORWARDED_PORT
+            | Request::HEADER_X_FORWARDED_PROTO
+    );
 
-        $middleware->append(AssignCorrelationId::class);
+    $middleware->statefulApi();
+    $middleware->prepend(ForceJsonResponse::class);
+    $middleware->redirectGuestsTo(fn (Request $request): string => route('identity.login'));
 
-        $middleware->throttleApi('api');
-        $middleware->alias([
-            'account.active' => EnsureActiveAccount::class,
-            'profile.complete' => EnsureProfileCompletion::class,
-        ]);
-    })
+    $middleware->append(AssignCorrelationId::class);
+
+    $middleware->throttleApi('api');
+    $middleware->alias([
+        'account.active' => EnsureActiveAccount::class,
+        'profile.complete' => EnsureProfileCompletion::class,
+    ]);
+})
     ->withExceptions(function (Exceptions $exceptions): void {
         //
     })->create();

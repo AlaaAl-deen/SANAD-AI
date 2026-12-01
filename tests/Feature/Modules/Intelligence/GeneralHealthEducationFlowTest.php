@@ -1,0 +1,191 @@
+<?php
+
+namespace Tests\Feature\Modules\Intelligence;
+
+use App\Models\User;
+use App\Modules\Audit\Contracts\AuditRecorder;
+use App\Modules\CareNetwork\Contracts\PatientDataAccessContract;
+use App\Modules\UserManagement\Models\PersonalProfile;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Mockery;
+use Tests\TestCase;
+
+final class GeneralHealthEducationFlowTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const PATIENT_ID = 42;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config([
+            'services.intelligence.base_url' => 'http://python.test:8001',
+            'services.intelligence.api_key' => 'synthetic-test-service-key',
+        ]);
+        Http::preventStrayRequests();
+        $this->app->instance(AuditRecorder::class, Mockery::mock(AuditRecorder::class));
+        $this->bindPatientAccess(true);
+    }
+
+    public function test_education_generates_fact_free_answer_without_reading_or_ai03_calls(): void
+    {
+        $user = $this->completeUser();
+        $this->actingAs($user);
+        $this->fakeEducationTurn([
+            'request_id' => '__from_request__', 'status' => 'completed', 'language' => 'ar',
+            'facts' => [], 'explanation' => 'ضغط الدم هو قوة دفع الدم على جدران الشرايين.',
+            'referenced_fact_ids' => [], 'error_category' => null,
+        ]);
+        $healthQueries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
+            if (str_contains($query->sql, 'blood_pressure_readings') || str_contains($query->sql, 'blood_glucose_readings')) {
+                $healthQueries[] = $query->sql;
+            }
+        });
+
+        $response = $this->postJson($this->url(), ['message' => 'ما هو ضغط الدم؟']);
+
+        $response->assertOk()->assertJsonPath('status', 'completed')
+            ->assertJsonPath('facts', [])->assertJsonPath('referenced_fact_ids', [])
+            ->assertJsonPath('explanation', 'ضغط الدم هو قوة دفع الدم على جدران الشرايين.');
+        $this->assertSame([], $healthQueries);
+        Http::assertSentCount(2);
+        Http::assertSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v2/assistant/plan')
+            && ! array_key_exists('patient_id', $request->data())
+            && ! array_key_exists('patient_profile_id', $request->data()));
+        Http::assertSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant')
+            && $request->data()['request_type'] === 'education'
+            && $request->data()['facts'] === []
+            && array_keys($request->data()) === ['request_id', 'request_type', 'language', 'question', 'facts']);
+        Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), '/analytics'));
+    }
+
+    public function test_education_response_failure_does_not_fall_through_to_retrieval_or_ai03(): void
+    {
+        $this->actingAs($this->completeUser());
+        $this->fakeEducationTurn([
+            'request_id' => '__from_request__', 'status' => 'error', 'language' => 'ar',
+            'facts' => [], 'explanation' => null, 'referenced_fact_ids' => [], 'error_category' => 'unavailable',
+        ]);
+        $healthQueries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
+            if (str_contains($query->sql, 'blood_pressure_readings') || str_contains($query->sql, 'blood_glucose_readings')) {
+                $healthQueries[] = $query->sql;
+            }
+        });
+
+        $response = $this->postJson($this->url(), ['message' => 'ما الفرق بين السكري من النوع الأول والثاني؟']);
+
+        $response->assertOk()->assertJsonPath('status', 'error')->assertJsonPath('error_category', 'unavailable');
+        $this->assertSame([], $healthQueries, 'Education generation failure must not query glucose or blood-pressure readings.');
+        Http::assertSentCount(2);
+        Http::assertSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant')
+            && $request->data()['request_type'] === 'education'
+            && $request->data()['facts'] === []
+            && array_keys($request->data()) === ['request_id', 'request_type', 'language', 'question', 'facts']);
+        Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), '/analytics'));
+    }
+
+    public function test_invalid_education_response_fails_closed_without_fallback(): void
+    {
+        $this->actingAs($this->completeUser());
+        $this->fakeEducationTurn([
+            'request_id' => '__from_request__', 'status' => 'completed', 'language' => 'ar',
+            'facts' => [['fact_id' => 'invalid']], 'explanation' => 'إجابة غير صالحة.',
+            'referenced_fact_ids' => [], 'error_category' => null,
+        ]);
+        $healthQueries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
+            if (str_contains($query->sql, 'blood_pressure_readings') || str_contains($query->sql, 'blood_glucose_readings')) {
+                $healthQueries[] = $query->sql;
+            }
+        });
+
+        $response = $this->postJson($this->url(), ['message' => 'ما أهمية قياس ضغط الدم؟']);
+
+        $response->assertOk()->assertJsonPath('status', 'error')->assertJsonPath('error_category', 'unavailable');
+        $this->assertSame([], $healthQueries, 'Invalid education output must not query glucose or blood-pressure readings.');
+        Http::assertSentCount(2);
+        Http::assertSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant')
+            && $request->data()['request_type'] === 'education'
+            && $request->data()['facts'] === []
+            && array_keys($request->data()) === ['request_id', 'request_type', 'language', 'question', 'facts']);
+        Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), '/analytics'));
+    }
+
+    public function test_ambiguous_personal_status_question_clarifies_without_response_call_or_retrieval(): void
+    {
+        $this->actingAs($this->completeUser());
+        Http::fake(['*assistant/plan' => Http::response($this->ambiguousPlan(), 200)]);
+        $healthQueries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
+            if (str_contains($query->sql, 'blood_pressure_readings') || str_contains($query->sql, 'blood_glucose_readings')) {
+                $healthQueries[] = $query->sql;
+            }
+        });
+
+        $response = $this->postJson($this->url(), ['message' => 'هل ضغطي طبيعي؟']);
+
+        $response->assertOk()->assertJsonPath('status', 'error')
+            ->assertJsonPath('error_category', 'unsupported_input')
+            ->assertJsonPath('message', 'هل ترغب في معلومات عامة عن هذا الموضوع، أم في تحليل قراءة صحية مسجلة؟ لا أستطيع الحكم على حالتك دون تقييم مناسب.');
+        $this->assertSame([], $healthQueries);
+        Http::assertSentCount(1);
+    }
+
+    public function test_existing_patient_profile_authorization_still_blocks_before_planning(): void
+    {
+        $user = $this->completeUser();
+        $this->bindPatientAccess(false);
+        $this->actingAs($user);
+
+        $this->postJson($this->url(), ['message' => 'ما هو ضغط الدم؟'])->assertForbidden();
+        Http::assertNothingSent();
+    }
+
+    private function fakeEducationTurn(array $response): void
+    {
+        Http::fake(function (Request $request) use ($response) {
+            if (str_ends_with($request->url(), '/api/v2/assistant/plan')) {
+                return Http::response([
+                    'status' => 'planned', 'plan_type' => 'education',
+                ], 200);
+            }
+            if (str_ends_with($request->url(), '/api/v1/assistant')) {
+                $response['request_id'] = $request->data()['request_id'];
+                return Http::response($response, 200);
+            }
+            return Http::response([], 500);
+        });
+    }
+
+    private function ambiguousPlan(): array
+    {
+        return ['status'=>'ambiguous','plan_type'=>null,'query_type'=>null,'metric'=>null,'start_date'=>null,'end_date'=>null,'periods'=>[],'operations'=>[]];
+    }
+
+    private function completeUser(): User
+    {
+        $user = User::factory()->create();
+        PersonalProfile::query()->create(['user_id' => $user->id, 'profile_completion_status' => 'complete']);
+        return $user;
+    }
+
+    private function bindPatientAccess(bool $allowed): void
+    {
+        $access = Mockery::mock(PatientDataAccessContract::class);
+        $access->shouldReceive('allowsPatientSelfAccess')->andReturn($allowed);
+        if (! $allowed) $access->shouldReceive('allowsCaregiverPermission')->andReturn(false);
+        $this->app->instance(PatientDataAccessContract::class, $access);
+    }
+
+    private function url(): string
+    {
+        return '/api/v1/patient-profiles/'.self::PATIENT_ID.'/assistant';
+    }
+}

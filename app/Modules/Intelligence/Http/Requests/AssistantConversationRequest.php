@@ -12,7 +12,7 @@ use Throwable;
 
 final class AssistantConversationRequest extends FormRequest
 {
-    private const INPUT_FIELDS = ['message', 'start_date', 'end_date', 'timezone'];
+    private const INPUT_FIELDS = ['message', 'start_date', 'end_date', 'timezone', 'context_token'];
 
     public function authorize(): bool
     {
@@ -60,6 +60,7 @@ final class AssistantConversationRequest extends FormRequest
             'start_date' => ['sometimes', 'required_with:end_date', 'string', 'date_format:Y-m-d'],
             'end_date' => ['sometimes', 'required_with:start_date', 'string', 'date_format:Y-m-d', 'after_or_equal:start_date'],
             'timezone' => ['sometimes', 'string', 'max:64'],
+            'context_token' => ['sometimes', 'string', 'max:2048'],
         ];
     }
 

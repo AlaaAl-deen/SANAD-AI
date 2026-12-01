@@ -153,6 +153,7 @@ class AssistantServiceClientTest extends TestCase
 
     public function test_connection_failure_and_timeout_are_safe(): void
     {
+        Log::spy();
         foreach ([
             'connection refused: private host detail',
             'cURL request timed out: private timeout detail',
@@ -165,16 +166,53 @@ class AssistantServiceClientTest extends TestCase
             $this->assertSame('Assistant service request failed.', $exception->getMessage());
             $this->assertStringNotContainsString('private', $exception->getMessage());
         }
+
+        $loggedContexts = [];
+        Log::shouldHaveReceived('warning')->twice()->with(
+            'intelligence.assistant.upstream_failure',
+            Mockery::on(static function (array $context) use (&$loggedContexts): bool {
+                $loggedContexts[] = $context;
+
+                return $context === ['category' => 'connection'];
+            }),
+        );
+        $this->assertStringNotContainsString('private', json_encode($loggedContexts, JSON_THROW_ON_ERROR));
     }
 
     public function test_non_success_http_response_is_safe_and_does_not_expose_upstream_body(): void
     {
+        Log::spy();
         Http::fake(['*' => Http::response(['message' => 'private upstream detail'], 503)]);
 
         $exception = $this->assertRequestFailure();
 
         $this->assertSame('Assistant service request failed.', $exception->getMessage());
         $this->assertStringNotContainsString('private upstream detail', $exception->getMessage());
+        Log::shouldHaveReceived('warning')->once()->with(
+            'intelligence.assistant.upstream_failure',
+            Mockery::on(static fn (array $context): bool => $context === [
+                'category' => 'http_status',
+                'http_status' => 503,
+            ]),
+        );
+    }
+
+    public function test_planner_rejects_malformed_service_key_before_sending(): void
+    {
+        Http::fake();
+        foreach ([null, '', ' synthetic-key ', "synthetic\nkey", 'synthetïc-key'] as $apiKey) {
+            config(['services.intelligence.api_key' => $apiKey]);
+            try {
+                app(AssistantServiceClient::class)->plan(['request_id' => self::REQUEST_ID, 'question' => 'question', 'context' => []]);
+                $this->fail('Expected invalid planner service API key to be rejected.');
+            } catch (AnalyticsConfigurationException $exception) {
+                $this->assertSame('Assistant service request failed.', $exception->getMessage());
+                if (is_string($apiKey) && trim($apiKey) !== '') {
+                    $this->assertStringNotContainsString(trim($apiKey), $exception->getMessage());
+                }
+            }
+        }
+        Http::assertNothingSent();
     }
 
     public function test_unknown_validation_error_type_keeps_only_its_safe_location(): void
@@ -646,6 +684,7 @@ class AssistantServiceClientTest extends TestCase
         $this->assertIsArray($loggedContext);
         $this->assertSame($expectedCategory, $loggedContext['category'] ?? null);
         $this->assertSame($expectedErrors, $loggedContext['validation_errors'] ?? null);
+        $this->assertArrayNotHasKey('request_id', $loggedContext);
         $serializedContext = json_encode($loggedContext, JSON_THROW_ON_ERROR);
         foreach ($mustNotAppear as $untrustedValue) {
             $this->assertStringNotContainsString($untrustedValue, $serializedContext);

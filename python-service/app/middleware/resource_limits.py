@@ -14,6 +14,7 @@ MAX_REQUEST_BODY_BYTES = 8 * 1024 * 1024
 MAX_READINGS_PER_ARRAY = 10_000
 MAX_TOTAL_READINGS = 40_000
 ANALYTICS_PATH = "/api/v1/analytics"
+ANALYTICS_V2_PATH = "/api/v2/analytics"
 PUBLIC_LIMIT_MESSAGE = "The request could not be processed."
 _NUMBER_PATTERN = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 _CONTAINER_KEYS = {"current_readings", "comparison_readings"}
@@ -32,9 +33,11 @@ class _MalformedJSON(ValueError):
 class _ReadingArrayScanner:
     """Validate JSON syntax while counting only arrays at the approved paths."""
 
-    def __init__(self, body: bytes) -> None:
+    def __init__(self, body: bytes, *, v2: bool = False) -> None:
         self.text = body.decode(json.detect_encoding(body))
         self.position = 0
+        self.v2 = v2
+        self.v2_counts: list[int] = []
 
     def counts(self) -> tuple[int, int, int, int]:
         self._whitespace()
@@ -42,6 +45,9 @@ class _ReadingArrayScanner:
         self._whitespace()
         if self.position != len(self.text):
             raise _MalformedJSON
+
+        if self.v2:
+            return tuple(self.v2_counts)
 
         current = summary.get("current_readings") if isinstance(summary, dict) else None
         comparison = summary.get("comparison_readings") if isinstance(summary, dict) else None
@@ -87,6 +93,7 @@ class _ReadingArrayScanner:
         self._whitespace()
         track_root = path == ()
         track_container = path in (("current_readings",), ("comparison_readings",))
+        track_v2_reading_set = self.v2 and path == ("reading_sets", "*")
         summary: dict[str, Any] | None = {} if track_root or track_container else None
 
         if self._consume("}"):
@@ -102,8 +109,12 @@ class _ReadingArrayScanner:
             child_path: tuple[str, ...] | None = None
             if track_root and key in _CONTAINER_KEYS:
                 child_path = (key,)
+            elif track_root and self.v2 and key == "reading_sets":
+                child_path = ("reading_sets",)
             elif track_container and key in _ARRAY_KEYS:
                 child_path = path + (key,)
+            elif track_v2_reading_set and key in _ARRAY_KEYS:
+                child_path = ("v2_array", key)
 
             value = self._value(child_path)
             if summary is not None and child_path is not None:
@@ -119,16 +130,24 @@ class _ReadingArrayScanner:
     def _array(self, path: tuple[str, ...] | None) -> int | None:
         self.position += 1
         self._whitespace()
-        is_target = path in _TARGET_PATHS
+        is_target = path in _TARGET_PATHS or (
+            self.v2 and path in (("v2_array", "blood_pressure_readings"), ("v2_array", "blood_glucose_readings"))
+        )
+        inspect_v2_reading_sets = self.v2 and path == ("reading_sets",)
         length = 0
         if self._consume("]"):
+            if path in (("v2_array", "blood_pressure_readings"), ("v2_array", "blood_glucose_readings")):
+                self.v2_counts.append(0)
             return 0 if is_target else None
 
         while True:
-            self._value(None)
+            item_path = ("reading_sets", "*") if inspect_v2_reading_sets else None
+            self._value(item_path)
             length += 1
             self._whitespace()
             if self._consume("]"):
+                if path in (("v2_array", "blood_pressure_readings"), ("v2_array", "blood_glucose_readings")):
+                    self.v2_counts.append(length)
                 return length if is_target else None
             if not self._consume(","):
                 raise _MalformedJSON
@@ -158,9 +177,9 @@ class _ReadingArrayScanner:
         return False
 
 
-def _recognized_array_counts(body: bytes) -> tuple[int, int, int, int]:
+def _recognized_array_counts(body: bytes, *, v2: bool = False) -> tuple[int, ...]:
     """Count recognized arrays without materializing arbitrary JSON values."""
-    return _ReadingArrayScanner(body).counts()
+    return _ReadingArrayScanner(body, v2=v2).counts()
 
 
 def _count_limit_violation(counts: tuple[int, int, int, int]) -> str | None:
@@ -181,7 +200,7 @@ class AnalyticsRequestResourceProtectionMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
             scope["type"] != "http"
-            or scope.get("path") != ANALYTICS_PATH
+            or scope.get("path") not in (ANALYTICS_PATH, ANALYTICS_V2_PATH)
             or scope.get("method") != "POST"
         ):
             await self.app(scope, receive, send)
@@ -216,7 +235,7 @@ class AnalyticsRequestResourceProtectionMiddleware:
         del body_buffer
 
         try:
-            counts = _recognized_array_counts(body)
+            counts = _recognized_array_counts(body, v2=scope.get("path") == ANALYTICS_V2_PATH)
         except (UnicodeDecodeError, _MalformedJSON):
             # Let the downstream route/parser produce its established validation response.
             await self._call_with_body(scope, receive, send, body)

@@ -27,26 +27,13 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     ai_enabled: bool = False
     ai_provider: ProviderName = "gemini"
-    ai_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
-    ai_max_retries: int = Field(default=1, strict=True, ge=0, le=1)
-    ai_retry_backoff_seconds: float = Field(default=1.0, ge=0, le=10)
+    # Must stay below Laravel's 12-second per-request deadline.
+    ai_timeout_seconds: float = Field(default=10.0, gt=0, le=10)
     service_api_key: SecretStr | None = Field(default=None, repr=False)
     gemini_api_key: SecretStr | None = Field(default=None, repr=False)
     gemini_model: GeminiModelName | None = None
 
-    @field_validator("ai_max_retries", mode="before")
-    @classmethod
-    def parse_retry_count(cls, value: object) -> object:
-        if isinstance(value, bool):
-            raise ValueError("retry count must be an integer")
-        if isinstance(value, str):
-            try:
-                return int(value)
-            except ValueError:
-                return value
-        return value
-
-    @field_validator("ai_timeout_seconds", "ai_retry_backoff_seconds", mode="before")
+    @field_validator("ai_timeout_seconds", mode="before")
     @classmethod
     def reject_boolean_duration_values(cls, value: object) -> object:
         if isinstance(value, bool):

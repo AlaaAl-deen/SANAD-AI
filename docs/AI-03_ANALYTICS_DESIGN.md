@@ -14,9 +14,11 @@ The calculations describe the received records. They do not diagnose, classify c
 
 ### Current foundation
 
-**Verified:** `python-service/app/main.py` builds the FastAPI application through `create_app`, mounts the v1 router, and installs shared error handlers. `python-service/app/api/v1/router.py` currently registers only the health endpoint. `python-service/app/core/config.py` uses Pydantic Settings. `python-service/app/schemas/common.py` contains the shared health response schema. Existing tests use pytest and HTTPX with an in-process ASGI transport.
+**Status note (2026-11-28):** The design-stage implementation snapshot below predates the deployed source integration. The current router registers health, analytics, assistant-plan, and assistant endpoints; Laravel clients live in `app/Modules/Intelligence/Services`. `GET /api/v1/health` remains a process liveness check and does not inspect Gemini availability. The design constraints and contracts below remain subject to the implementation and current owner decisions.
 
-**Verified:** No analytics package or Pandas/NumPy dependency exists yet. The current `requirements.txt` contains the FastAPI service and test dependencies only.
+**Historical foundation snapshot:** At the time this design proposal was written, `python-service/app/main.py` built the FastAPI application through `create_app`, mounted the v1 router, and installed shared error handlers; the router then registered only health. The current implementation has additional analytics and assistant routes as described in the status note above.
+
+**Historical foundation snapshot:** The original foundation did not yet include the analytics package or Pandas/NumPy. The current `requirements.txt` and source include those implementation dependencies.
 
 ### Proposed additions for AI-03 (not created in this task)
 

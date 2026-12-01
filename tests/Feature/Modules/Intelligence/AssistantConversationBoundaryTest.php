@@ -25,7 +25,7 @@ class AssistantConversationBoundaryTest extends TestCase
     {
         parent::setUp();
         Http::preventStrayRequests();
-        Http::fake(['*assistant/plan' => Http::response(['status' => 'ambiguous'], 200)]);
+        Http::fake(['*assistant/plan' => Http::response($this->ambiguousPlan(), 200)]);
         $this->app->instance(AuditRecorder::class, Mockery::mock(AuditRecorder::class));
     }
 
@@ -57,7 +57,7 @@ class AssistantConversationBoundaryTest extends TestCase
             '/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i',
             $response->json('request_id'),
         );
-        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/api/v1/assistant/plan')
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/api/v2/assistant/plan')
             && ! array_key_exists('patient_id', $request->data())
             && ! array_key_exists('patient_profile_id', $request->data()));
         Http::assertSentCount(1);
@@ -83,7 +83,7 @@ class AssistantConversationBoundaryTest extends TestCase
             ->assertOk()->assertJsonPath('error_category', 'unsupported_input');
 
         Http::assertSentCount(1);
-        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/api/v1/assistant/plan'));
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/api/v2/assistant/plan'));
     }
 
     public function test_unauthorized_caregiver_is_forbidden_before_boundary_response(): void
@@ -224,6 +224,11 @@ class AssistantConversationBoundaryTest extends TestCase
         ]);
 
         return $user;
+    }
+
+    private function ambiguousPlan(): array
+    {
+        return ['status'=>'ambiguous','plan_type'=>null,'query_type'=>null,'metric'=>null,'start_date'=>null,'end_date'=>null,'periods'=>[],'operations'=>[]];
     }
 
     private function bindAccess(

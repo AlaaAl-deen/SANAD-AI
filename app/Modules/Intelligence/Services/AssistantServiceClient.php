@@ -2,6 +2,8 @@
 
 namespace App\Modules\Intelligence\Services;
 
+use App\Modules\Intelligence\Application\AssistantTurnDeadline;
+use App\Modules\Intelligence\Exceptions\AssistantTurnDeadlineExceededException;
 use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
@@ -16,6 +18,8 @@ final class AssistantServiceClient
 {
     private const ENDPOINT = '/api/v1/assistant';
 
+    private const TRANSPORT_FAILURE_EVENT = 'intelligence.assistant.upstream_failure';
+
     private const UUID_PATTERN = '/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/D';
 
     private const FACT_ID_PATTERN = '/^f_[0-9a-f]{8}$/D';
@@ -23,7 +27,7 @@ final class AssistantServiceClient
     private const DECIMAL_PATTERN = '/^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,6})?$/D';
 
     private const FACT_TYPES = [
-        'reading_count', 'statistic', 'trend', 'comparison', 'quality', 'latest_reading', 'reading', 'reading_set', 'finding', 'medication_schedule', 'dose_occurrence', 'medication_reminder',
+        'reading_count', 'statistic', 'trend', 'comparison', 'quality', 'latest_reading', 'reading', 'reading_set', 'finding', 'medication_schedule', 'dose_occurrence', 'medication_reminder', 'analytics_operation',
     ];
 
     private const FACT_UNITS = ['mmHg', 'mg/dL', 'mmol/L', 'bpm', '%', 'days'];
@@ -60,13 +64,10 @@ final class AssistantServiceClient
      * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
-    public function respond(array $payload): array
+    public function respond(array $payload, ?AssistantTurnDeadline $deadline = null): array
     {
         $apiKey = config('services.intelligence.api_key');
-        if (! is_string($apiKey)
-            || $apiKey === ''
-            || trim($apiKey) !== $apiKey
-            || preg_match('/^[\x21-\x7E]+$/D', $apiKey) !== 1) {
+        if (! ServiceApiKey::isValid($apiKey)) {
             throw new AnalyticsConfigurationException('Assistant service request failed.');
         }
 
@@ -74,19 +75,32 @@ final class AssistantServiceClient
 
         try {
             $response = Http::baseUrl($baseUrl)
-                ->connectTimeout((float) config('services.intelligence.connect_timeout', 2))
-                ->timeout((float) config('services.intelligence.request_timeout', 12))
+                ->connectTimeout($deadline?->boundedTimeout((float) config('services.intelligence.connect_timeout', 2))
+                    ?? (float) config('services.intelligence.connect_timeout', 2))
+                ->timeout($deadline?->boundedTimeout((float) config('services.intelligence.request_timeout', 12))
+                    ?? (float) config('services.intelligence.request_timeout', 12))
                 ->acceptJson()
                 ->asJson()
                 ->withHeaders(['X-Service-API-Key' => $apiKey])
                 ->post(self::ENDPOINT, $payload);
         } catch (ConnectionException) {
+            $this->logTransportFailure('connection');
+            throw new RuntimeException('Assistant service request failed.');
+        } catch (AssistantTurnDeadlineExceededException $exception) {
+            throw $exception;
+        } catch (\Throwable) {
+            $this->logTransportFailure('unknown');
             throw new RuntimeException('Assistant service request failed.');
         }
 
         if (! $response->successful()) {
             if ($response->status() === 422) {
-                $this->logValidationFailure($response, $payload);
+                // A validation response is one upstream failure. Its bounded
+                // diagnostic event includes the HTTP status, so avoid also
+                // emitting a duplicate generic transport warning.
+                $this->logValidationFailure($response);
+            } else {
+                $this->logTransportFailure('http_status', $response->status());
             }
             throw new RuntimeException('Assistant service request failed.');
         }
@@ -101,17 +115,32 @@ final class AssistantServiceClient
     }
 
     /** Planner sees only the user question and bounded calendar context. */
-    public function plan(array $payload): array
+    public function plan(array $payload, ?AssistantTurnDeadline $deadline = null): array
     {
         $apiKey = config('services.intelligence.api_key');
-        if (! is_string($apiKey) || $apiKey === '' || trim($apiKey) !== $apiKey) throw new AnalyticsConfigurationException('Assistant service request failed.');
+        if (! ServiceApiKey::isValid($apiKey)) {
+            throw new AnalyticsConfigurationException('Assistant service request failed.');
+        }
         try {
             $response = Http::baseUrl($this->baseUrl(config('services.intelligence.base_url')))
-                ->connectTimeout((float) config('services.intelligence.connect_timeout', 2))
-                ->timeout((float) config('services.intelligence.request_timeout', 12))->acceptJson()->asJson()
-                ->withHeaders(['X-Service-API-Key'=>$apiKey])->post('/api/v1/assistant/plan', $payload);
-        } catch (ConnectionException) { throw new RuntimeException('Assistant service request failed.'); }
-        if (! $response->successful()) throw new RuntimeException('Assistant service request failed.');
+                ->connectTimeout($deadline?->boundedTimeout((float) config('services.intelligence.connect_timeout', 2))
+                    ?? (float) config('services.intelligence.connect_timeout', 2))
+                ->timeout($deadline?->boundedTimeout((float) config('services.intelligence.request_timeout', 12))
+                    ?? (float) config('services.intelligence.request_timeout', 12))->acceptJson()->asJson()
+                ->withHeaders(['X-Service-API-Key' => $apiKey])->post('/api/v1/assistant/plan', $payload);
+        } catch (ConnectionException) {
+            $this->logTransportFailure('connection');
+            throw new RuntimeException('Assistant service request failed.');
+        } catch (AssistantTurnDeadlineExceededException $exception) {
+            throw $exception;
+        } catch (\Throwable) {
+            $this->logTransportFailure('unknown');
+            throw new RuntimeException('Assistant service request failed.');
+        }
+        if (! $response->successful()) {
+            $this->logTransportFailure('http_status', $response->status());
+            throw new RuntimeException('Assistant service request failed.');
+        }
         $data = json_decode($response->body(), true);
         if (! is_array($data) || array_diff(array_keys($data), ['status','query_type','metric','start_date','end_date']) !== []
             || ! in_array($data['status'] ?? null, ['planned','ambiguous','unsupported'], true)) throw $this->invalidResponse();
@@ -139,19 +168,52 @@ final class AssistantServiceClient
         return $data;
     }
 
+    /** New additive plan envelope; the legacy /v1 planner above remains unchanged. */
+    public function planTurn(array $payload, ?AssistantTurnDeadline $deadline = null): array
+    {
+        $apiKey = config('services.intelligence.api_key');
+        if (! ServiceApiKey::isValid($apiKey)) throw new AnalyticsConfigurationException('Assistant service request failed.');
+        try {
+            $response = Http::baseUrl($this->baseUrl(config('services.intelligence.base_url')))
+                ->connectTimeout($deadline?->boundedTimeout((float) config('services.intelligence.connect_timeout', 2)) ?? (float) config('services.intelligence.connect_timeout', 2))
+                ->timeout($deadline?->boundedTimeout((float) config('services.intelligence.request_timeout', 12)) ?? (float) config('services.intelligence.request_timeout', 12))
+                ->acceptJson()->asJson()->withHeaders(['X-Service-API-Key' => $apiKey])->post('/api/v2/assistant/plan', $payload);
+        } catch (AssistantTurnDeadlineExceededException $exception) { throw $exception; }
+        catch (\Throwable) { $this->logTransportFailure('unknown'); throw new RuntimeException('Assistant service request failed.'); }
+        if (! $response->successful()) { $this->logTransportFailure('http_status', $response->status()); throw new RuntimeException('Assistant service request failed.'); }
+        try { $data = json_decode($response->body(), true, 512, JSON_THROW_ON_ERROR); }
+        catch (JsonException) { throw $this->invalidResponse(); }
+        if (! is_array($data) || ! is_string($data['status'] ?? null)
+            || ! in_array($data['status'], ['planned','ambiguous','unsupported'], true)
+            ) throw $this->invalidResponse();
+        if (($data['status'] ?? null) === 'planned' && ($data['plan_type'] ?? null) === 'education') {
+            if (array_diff(array_keys($data), ['status','plan_type']) !== []
+                || array_diff(['status','plan_type'], array_keys($data)) !== []) throw $this->invalidResponse();
+            return $data;
+        }
+        if (array_diff(array_keys($data), ['status','plan_type','query_type','metric','start_date','end_date','periods','operations']) !== []
+            || array_diff(['status','plan_type','query_type','metric','start_date','end_date','periods','operations'], array_keys($data)) !== []
+            || ! is_array($data['periods']) || ! array_is_list($data['periods']) || count($data['periods']) > 4
+            || ! is_array($data['operations']) || ! array_is_list($data['operations']) || count($data['operations']) > 8) throw $this->invalidResponse();
+        if ($data['status'] !== 'planned') {
+            if ($data['plan_type'] !== null || $data['query_type'] !== null || $data['metric'] !== null
+                || $data['start_date'] !== null || $data['end_date'] !== null || $data['periods'] !== [] || $data['operations'] !== []) throw $this->invalidResponse();
+            return ['status'=>$data['status']];
+        }
+        if (! in_array($data['plan_type'],['legacy','analytics_operations'],true)) throw $this->invalidResponse();
+        if ($data['plan_type']==='legacy' && ($data['periods']!==[] || $data['operations']!==[])) throw $this->invalidResponse();
+        if ($data['plan_type']==='analytics_operations' && ($data['query_type']!==null || $data['metric']!==null || $data['start_date']!==null || $data['end_date']!==null)) throw $this->invalidResponse();
+        return $data;
+    }
+
     /** Log only bounded Pydantic field locations and error type identifiers. */
-    private function logValidationFailure(Response $response, array $payload): void
+    private function logValidationFailure(Response $response): void
     {
         try {
             $context = [
                 'event' => 'intelligence.assistant.upstream_validation_failure',
                 'http_status' => 422,
             ];
-            $requestId = $payload['request_id'] ?? null;
-            if (is_string($requestId) && preg_match(self::UUID_PATTERN, $requestId) === 1) {
-                $context['request_id'] = $requestId;
-            }
-
             $diagnostics = $this->validationDiagnostics($response);
             if ($diagnostics['category'] !== null) {
                 $context['category'] = $diagnostics['category'];
@@ -163,6 +225,20 @@ final class AssistantServiceClient
             Log::warning('intelligence.assistant.upstream_validation_failure', $context);
         } catch (\Throwable) {
             // Diagnostics must never alter the existing safe failure behavior.
+        }
+    }
+
+    /** Log fixed transport metadata only; never include request or response data. */
+    private function logTransportFailure(string $category, ?int $status = null): void
+    {
+        try {
+            $context = ['category' => in_array($category, ['connection', 'http_status', 'unknown'], true) ? $category : 'unknown'];
+            if ($status !== null) {
+                $context['http_status'] = $status;
+            }
+            Log::warning(self::TRANSPORT_FAILURE_EVENT, $context);
+        } catch (\Throwable) {
+            // Diagnostics must never change the safe upstream failure behavior.
         }
     }
 
@@ -333,6 +409,18 @@ final class AssistantServiceClient
             }
         }
 
+        if (($request['request_type'] ?? null) === 'education') {
+            if ($data['status'] === 'completed') {
+                if (! is_string($data['explanation']) || trim($data['explanation']) === ''
+                    || $this->textLength($data['explanation']) > 8_000 || $data['error_category'] !== null
+                    || $data['facts'] !== [] || $data['referenced_fact_ids'] !== []) throw $this->invalidResponse();
+            } elseif ($data['facts'] !== [] || $data['explanation'] !== null || $data['referenced_fact_ids'] !== []
+                || ! is_string($data['error_category']) || ! in_array($data['error_category'], self::ERROR_CATEGORIES, true)) {
+                throw $this->invalidResponse();
+            }
+            return $data;
+        }
+
         if ($data['status'] === 'completed') {
             if (! is_string($data['explanation'])
                 || $data['explanation'] === ''
@@ -371,7 +459,7 @@ final class AssistantServiceClient
             'reading_count' => 'count', 'statistic' => 'statistic', 'trend' => 'trend',
             'comparison' => 'comparison', 'quality' => 'quality',
             'latest_reading' => 'latest_reading', 'reading' => 'reading', 'reading_set' => 'reading_set', 'finding' => 'finding',
-            'medication_schedule'=>'medication_schedule','dose_occurrence'=>'dose_occurrence','medication_reminder'=>'medication_reminder',
+            'medication_schedule'=>'medication_schedule','dose_occurrence'=>'dose_occurrence','medication_reminder'=>'medication_reminder','analytics_operation'=>'analytics_operation',
         ][$fact['fact_type']];
         if ($fact['value']['kind'] !== $expectedKind) {
             throw $this->invalidResponse();
@@ -414,6 +502,7 @@ final class AssistantServiceClient
             'medication_schedule' => $this->medicationScheduleValue($value),
             'dose_occurrence' => $this->doseOccurrenceValue($value),
             'medication_reminder' => $this->medicationReminderValue($value),
+            'analytics_operation' => $this->analyticsOperationValue($value),
             default => throw $this->invalidResponse(),
         };
     }
@@ -608,11 +697,41 @@ final class AssistantServiceClient
         return $d;
     }
 
+    private function analyticsOperationValue(stdClass $value): array
+    {
+        $d=$this->objectFields($value,['kind','operation_id','operation','metric','status','periods','data','error_code']);
+        $this->literal($d['kind'],'analytics_operation');
+        if (!is_string($d['operation_id']) || preg_match('/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/D',$d['operation_id'])!==1) throw $this->invalidResponse();
+        $this->oneOf($d['operation'],['aggregate','extrema','daily_series','missing_days','comparison']);
+        $this->oneOf($d['metric'],['blood_glucose','blood_pressure']);
+        $this->oneOf($d['status'],['completed','no_data','insufficient_data','partial','unsupported','failed']);
+        $this->list($d['periods'],2);
+        foreach ($d['periods'] as $period) {
+            $p=$this->objectFields($period,['period_id','start_date','end_date','start_utc','end_utc','effective_end_utc']);
+            foreach($p as $v) if (!is_string($v)) throw $this->invalidResponse();
+            $this->date($p['start_date']); $this->date($p['end_date']);
+            $this->utcTimestamp($p['start_utc']); $this->utcTimestamp($p['end_utc']); $this->utcTimestamp($p['effective_end_utc']);
+        }
+        if ($d['data'] !== null && !$d['data'] instanceof stdClass) throw $this->invalidResponse();
+        if ($d['error_code'] !== null && !in_array($d['error_code'],['calculation_failed','unsupported_operation'],true)) throw $this->invalidResponse();
+        $array=json_decode(json_encode($d,JSON_THROW_ON_ERROR),true,512,JSON_THROW_ON_ERROR);
+        $scan=function($node) use (&$scan): void {
+            if (!is_array($node)) return;
+            foreach($node as $key=>$item) {
+                if (is_string($key) && preg_match('/(?:source_ref|patient_id|reading_set_id|database_id|_row_id|(?:^|_)id)$/i',$key)===1
+                    && !in_array($key,['period_id','operation_id'],true)) throw $this->invalidResponse();
+                $scan($item);
+            }
+        };
+        $scan($array['data']);
+        return $array;
+    }
+
     private function utcTimestamp(mixed $value): void
     {
-        if(!is_string($value)||preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D',$value)!==1)throw $this->invalidResponse();
+        if(!is_string($value)||preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/D',$value)!==1)throw $this->invalidResponse();
         try{$date=new \DateTimeImmutable($value);}catch(\Throwable){throw $this->invalidResponse();}
-        if($date->format('Y-m-d\\TH:i:s\\Z')!==$value)throw $this->invalidResponse();
+        if($date->format('Y-m-d\\TH:i:s')!==substr($value,0,19))throw $this->invalidResponse();
     }
 
     private function findingValue(stdClass $value): array

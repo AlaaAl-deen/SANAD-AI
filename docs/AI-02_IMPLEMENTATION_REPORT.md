@@ -1,5 +1,7 @@
 # AI-02 Implementation Report
 
+> **Status note (2026-11-28):** This report records the AI-02 foundation phase. Its statements below that analytics, Gemini, and Laravel integration were deferred describe that historical phase and are superseded by the current implementation under `python-service/app/analytics`, `python-service/app/assistant`, `python-service/app/providers`, and Laravel's `app/Modules/Intelligence`. The current Python liveness endpoint remains `GET /api/v1/health`; it does not probe Gemini readiness.
+
 ## 1. Executive Summary
 
 Implemented the independent Python 3.13/FastAPI foundation under `python-service/`. It includes centralized Pydantic Settings configuration, versioned health API, standard safe error responses, basic logging, automated tests, and local development instructions. No Laravel modules or root dependency manifests were modified. Analytics, Gemini, and Laravel integration remain deferred.

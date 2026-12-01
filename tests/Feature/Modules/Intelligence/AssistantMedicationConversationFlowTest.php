@@ -374,13 +374,16 @@ final class AssistantMedicationConversationFlowTest extends TestCase
         Http::fake(function (Request $request) use ($queryType, &$sent, $explanation) {
             $data = $request->data();
             $sent[] = ['url' => $request->url(), 'data' => $data];
-            if (str_ends_with($request->url(), '/api/v1/assistant/plan')) {
+            if (str_ends_with($request->url(), '/api/v2/assistant/plan')) {
                 return Http::response([
                     'status' => 'planned',
+                    'plan_type' => 'legacy',
                     'query_type' => $queryType,
                     'metric' => null,
                     'start_date' => null,
                     'end_date' => null,
+                    'periods' => [],
+                    'operations' => [],
                 ], 200);
             }
             return Http::response([

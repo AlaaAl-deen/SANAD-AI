@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from app.assistant.service import AssistantService
 from app.assistant.planner import AssistantPlanner
 from app.api.v1.router import api_router
+from app.api.v2.analytics import router as analytics_v2_router
+from app.api.v2.assistant_plan import router as assistant_plan_v2_router
 from app.core.config import Settings, get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
@@ -78,6 +80,8 @@ def create_app(
     # Registered after resource protection so authentication rejects requests before body parsing.
     application.add_middleware(ServiceApiKeyMiddleware, api_key=settings.service_api_key)
     application.include_router(api_router, prefix="/api/v1")
+    application.include_router(analytics_v2_router, prefix="/api/v2")
+    application.include_router(assistant_plan_v2_router, prefix="/api/v2")
     install_error_handlers(application)
 
     @application.get("/", tags=["service"])

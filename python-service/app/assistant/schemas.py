@@ -5,10 +5,10 @@ from __future__ import annotations
 import re
 from datetime import date
 from enum import StrEnum
-from typing import Annotated, Literal, TypeAlias
+from typing import Annotated, Any, Literal, TypeAlias
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_serializer, model_validator
 
 MAX_ASSISTANT_FACTS = 10
 _REQUEST_ID = re.compile(
@@ -75,6 +75,7 @@ class FactKind(StrEnum):
     MEDICATION_SCHEDULE = "medication_schedule"
     DOSE_OCCURRENCE = "dose_occurrence"
     MEDICATION_REMINDER = "medication_reminder"
+    ANALYTICS_OPERATION = "analytics_operation"
 
 
 GENERATION_FACT_TYPES = frozenset(
@@ -95,6 +96,7 @@ DIRECT_CONVERSATION_FACT_TYPES = frozenset(
         FactKind.MEDICATION_SCHEDULE,
         FactKind.DOSE_OCCURRENCE,
         FactKind.MEDICATION_REMINDER,
+        FactKind.ANALYTICS_OPERATION,
     }
 )
 
@@ -307,8 +309,19 @@ class MedicationReminderValue(StrictModel):
     related_occurrence_status: Literal["SCHEDULED", "DUE", "MISSED", "TAKEN", "TAKEN_LATE", "SKIPPED"] | None = None
 
 
+class AnalyticsOperationValue(StrictModel):
+    kind: Literal["analytics_operation"]
+    operation_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+    operation: Literal["aggregate", "extrema", "daily_series", "missing_days", "comparison"]
+    metric: Literal["blood_glucose", "blood_pressure"]
+    status: Literal["completed", "no_data", "insufficient_data", "partial", "unsupported", "failed"]
+    periods: list[dict[str, str]] = Field(max_length=2)
+    data: dict[str, Any] | None
+    error_code: str | None = None
+
+
 FactValue: TypeAlias = Annotated[
-    CountValue | StatisticValue | TrendValue | ComparisonValue | QualityValue | LatestReadingValue | IndividualReadingValue | ReadingSetValue | FindingValue | MedicationScheduleValue | DoseOccurrenceValue | MedicationReminderValue,
+    CountValue | StatisticValue | TrendValue | ComparisonValue | QualityValue | LatestReadingValue | IndividualReadingValue | ReadingSetValue | FindingValue | MedicationScheduleValue | DoseOccurrenceValue | MedicationReminderValue | AnalyticsOperationValue,
     Field(discriminator="kind"),
 ]
 
@@ -341,6 +354,7 @@ class AssistantFact(StrictModel):
             FactKind.MEDICATION_SCHEDULE: "medication_schedule",
             FactKind.DOSE_OCCURRENCE: "dose_occurrence",
             FactKind.MEDICATION_REMINDER: "medication_reminder",
+            FactKind.ANALYTICS_OPERATION: "analytics_operation",
         }[self.fact_type]
         if self.value.kind != expected:
             raise ValueError("fact_type must match the structured value")
@@ -368,6 +382,7 @@ class AssistantContext(StrictModel):
     as_of: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", max_length=10)
     start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", max_length=10)
     end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", max_length=10)
+    follow_up_reference: Literal["blood_glucose_average"] | None = None
 
     @model_validator(mode="after")
     def validate_calendar_context(self) -> "AssistantContext":
@@ -427,6 +442,22 @@ class ConversationRequest(AssistantRequestBase):
         return self
 
 
+class EducationRequest(StrictModel):
+    """Data-free request for general health education."""
+
+    request_id: str = Field(pattern=_REQUEST_ID.pattern, max_length=36)
+    request_type: Literal["education"]
+    language: Literal["ar"] = "ar"
+    question: str = Field(min_length=1, max_length=1000)
+    facts: list[AssistantFact] = Field(default_factory=list, max_length=MAX_ASSISTANT_FACTS)
+
+    @model_validator(mode="after")
+    def forbid_patient_facts(self) -> "EducationRequest":
+        if self.facts:
+            raise ValueError("education requests cannot contain patient facts")
+        return self
+
+
 class AssistantPlanRequest(StrictModel):
     request_id: str = Field(pattern=_REQUEST_ID.pattern, max_length=36)
     question: str = Field(min_length=1, max_length=1000)
@@ -457,8 +488,128 @@ class AssistantQueryPlan(StrictModel):
         return self
 
 
+_PLAN_IDENTIFIER = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+PlanIdentifier = Annotated[str, StringConstraints(pattern=_PLAN_IDENTIFIER, max_length=64)]
+
+
+class AnalyticsPlanPeriod(StrictModel):
+    period_id: PlanIdentifier
+    start_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "AnalyticsPlanPeriod":
+        start, end = date.fromisoformat(self.start_date), date.fromisoformat(self.end_date)
+        if end < start or (end - start).days > 89:
+            raise ValueError("invalid analytics period range")
+        return self
+
+
+class PeriodAnalyticsPlanOperation(StrictModel):
+    operation_id: PlanIdentifier
+    operation: Literal["aggregate", "extrema", "daily_series", "missing_days"]
+    metric: Literal["blood_glucose", "blood_pressure"]
+    period_id: PlanIdentifier
+
+
+class ComparisonAnalyticsPlanOperation(StrictModel):
+    operation_id: PlanIdentifier
+    operation: Literal["comparison"]
+    metric: Literal["blood_glucose", "blood_pressure"]
+    baseline_period_id: PlanIdentifier
+    comparison_period_id: PlanIdentifier
+
+    @model_validator(mode="after")
+    def distinct_periods(self) -> "ComparisonAnalyticsPlanOperation":
+        if self.baseline_period_id == self.comparison_period_id:
+            raise ValueError("comparison periods must be distinct")
+        return self
+
+
+AnalyticsPlanOperation: TypeAlias = Annotated[
+    PeriodAnalyticsPlanOperation | ComparisonAnalyticsPlanOperation,
+    Field(discriminator="operation"),
+]
+
+
+class AssistantTurnPlan(StrictModel):
+    """Additive single-turn envelope; legacy query fields retain their old shape."""
+
+    status: Literal["planned", "ambiguous", "unsupported"]
+    plan_type: Literal["legacy", "analytics_operations", "education"] | None
+    query_type: Literal["latest_reading", "period_readings", "statistics", "medication_list", "medication_schedule", "dose_occurrence_history", "upcoming_occurrences", "medication_reminder_status"] | None = None
+    metric: Literal["blood_pressure", "blood_glucose"] | None = None
+    start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    end_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    periods: list[AnalyticsPlanPeriod] = Field(default_factory=list, max_length=4)
+    operations: list[AnalyticsPlanOperation] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def validate_variant(self) -> "AssistantTurnPlan":
+        if self.plan_type != "education" and self.model_fields_set != {
+            "status", "plan_type", "query_type", "metric", "start_date", "end_date", "periods", "operations",
+        }:
+            raise ValueError("non-education turn plans require the complete plan envelope")
+        if self.status != "planned":
+            if self.plan_type is not None or any(value is not None for value in (
+                self.query_type, self.metric, self.start_date, self.end_date,
+            )) or self.periods or self.operations:
+                raise ValueError("non-planned turn responses cannot contain plan details")
+            return self
+        if self.plan_type == "education":
+            if self.model_fields_set != {"status", "plan_type"}:
+                raise ValueError("education plan cannot contain retrieval details")
+            return self
+        if self.plan_type == "legacy":
+            if self.periods or self.operations:
+                raise ValueError("legacy plan cannot contain analytics operations")
+            AssistantQueryPlan.model_validate({
+                "status": "planned", "query_type": self.query_type, "metric": self.metric,
+                "start_date": self.start_date, "end_date": self.end_date,
+            })
+            return self
+        if self.plan_type != "analytics_operations" or any(value is not None for value in (
+            self.query_type, self.metric, self.start_date, self.end_date,
+        )):
+            raise ValueError("analytics-operation plan variant is invalid")
+        if not self.operations or not self.periods:
+            raise ValueError("analytics-operation plan requires periods and operations")
+        period_by_id = {period.period_id: period for period in self.periods}
+        operation_ids = [operation.operation_id for operation in self.operations]
+        if len(period_by_id) != len(self.periods) or len(set(operation_ids)) != len(operation_ids):
+            raise ValueError("analytics operation and period identifiers must be unique")
+        referenced: set[str] = set()
+        for operation in self.operations:
+            if isinstance(operation, ComparisonAnalyticsPlanOperation):
+                baseline = period_by_id.get(operation.baseline_period_id)
+                comparison = period_by_id.get(operation.comparison_period_id)
+                if baseline is None or comparison is None:
+                    raise ValueError("comparison references an unknown period")
+                if baseline.end_date >= comparison.start_date:
+                    raise ValueError("comparison periods must be ordered and non-overlapping")
+                baseline_days = (date.fromisoformat(baseline.end_date) - date.fromisoformat(baseline.start_date)).days + 1
+                comparison_days = (date.fromisoformat(comparison.end_date) - date.fromisoformat(comparison.start_date)).days + 1
+                if baseline_days != comparison_days:
+                    raise ValueError("comparison periods must have equal inclusive date duration")
+                referenced.update((baseline.period_id, comparison.period_id))
+            else:
+                if operation.period_id not in period_by_id:
+                    raise ValueError("operation references an unknown period")
+                referenced.add(operation.period_id)
+        if referenced != set(period_by_id):
+            raise ValueError("analytics plan contains an unused period")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_variant(self, handler):
+        data = handler(self)
+        if self.status == "planned" and self.plan_type == "education":
+            return {"status": self.status, "plan_type": self.plan_type}
+        return data
+
+
 AssistantRequest: TypeAlias = Annotated[
-    SummaryRequest | DetailedExplanationRequest | ConversationRequest,
+    SummaryRequest | DetailedExplanationRequest | ConversationRequest | EducationRequest,
     Field(discriminator="request_type"),
 ]
 
@@ -473,6 +624,16 @@ class GeneratedExplanation(StrictModel):
             raise ValueError("fact references must be unique")
         if not self.explanation.strip():
             raise ValueError("explanation must not be blank")
+        return self
+
+
+class GeneratedEducationExplanation(StrictModel):
+    explanation: str = Field(min_length=1, max_length=8_000)
+
+    @model_validator(mode="after")
+    def nonblank_explanation(self) -> "GeneratedEducationExplanation":
+        if not self.explanation.strip():
+            raise ValueError("education explanation must not be blank")
         return self
 
 
@@ -500,3 +661,27 @@ class AssistantResponse(StrictModel):
         elif self.facts or self.explanation is not None or self.referenced_fact_ids or self.error_category is None:
             raise ValueError("error responses require only a safe error category")
         return self
+
+
+class EducationResponse(StrictModel):
+    """Fact-free education response using the existing public envelope."""
+
+    request_id: str = Field(pattern=_REQUEST_ID.pattern, max_length=36)
+    status: AssistantStatus
+    language: Literal["ar"] = "ar"
+    facts: list[AssistantFact] = Field(default_factory=list, max_length=MAX_ASSISTANT_FACTS)
+    explanation: str | None = Field(default=None, min_length=1, max_length=8_000)
+    referenced_fact_ids: list[FactId] = Field(default_factory=list, max_length=MAX_ASSISTANT_FACTS)
+    error_category: AssistantErrorCategory | None = None
+
+    @model_validator(mode="after")
+    def validate_education_response_state(self) -> "EducationResponse":
+        if self.status is AssistantStatus.COMPLETED:
+            if self.explanation is None or self.facts or self.referenced_fact_ids or self.error_category is not None:
+                raise ValueError("education responses require only an explanation")
+        elif self.facts or self.explanation is not None or self.referenced_fact_ids or self.error_category is None:
+            raise ValueError("education errors require only a safe error category")
+        return self
+
+
+AssistantResponseEnvelope: TypeAlias = AssistantResponse | EducationResponse

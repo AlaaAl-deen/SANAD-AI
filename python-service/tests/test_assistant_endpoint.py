@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.assistant.schemas import AssistantResponse, AssistantStatus
+from app.assistant.schemas import AssistantResponse, AssistantStatus, EducationResponse
 from app.core.config import Settings
 from app.main import create_app
 from app.providers.base import ProviderError, ProviderErrorCategory, ProviderRequest, ProviderResult
@@ -226,6 +226,90 @@ async def test_direct_medication_fact_reaches_provider_through_authenticated_end
     assert result.status is AssistantStatus.COMPLETED
     assert len(provider.calls) == 1
     assert '"fact_type":"' + fact_type + '"' in provider.calls[0].task_input
+
+
+async def test_authenticated_education_endpoint_accepts_fact_free_request_and_response():
+    class EducationProvider:
+        def __init__(self): self.calls = []
+        async def generate(self, request):
+            self.calls.append(request)
+            return ProviderResult(content={"explanation": "مقاومة الإنسولين تعني أن خلايا الجسم تستجيب بدرجة أقل للإنسولين."}, provider="fake", model="test")
+
+    provider = EducationProvider()
+    async with enabled_client(provider) as (_, client):
+        response = await client.post("/api/v1/assistant", json={
+            "request_id": REQUEST_ID,
+            "request_type": "education",
+            "language": "ar",
+            "question": "ما المقصود بمقاومة الإنسولين؟",
+            "facts": [],
+        })
+
+    assert response.status_code == 200, response.text
+    result = EducationResponse.model_validate_json(response.text)
+    assert result.status is AssistantStatus.COMPLETED
+    assert result.facts == [] and result.referenced_fact_ids == []
+    assert len(provider.calls) == 1
+
+
+async def test_endpoint_rejects_invalid_education_response_safely():
+    async with enabled_client(FakeProvider()) as (application, client):
+        class InvalidEducationService:
+            async def respond(self, request):
+                return {
+                    "request_id": request.request_id,
+                    "status": "completed",
+                    "language": "ar",
+                    "facts": [],
+                    "explanation": "غير صالح",
+                    "referenced_fact_ids": ["f_missing1"],
+                    "error_category": None,
+                }
+
+        application.state.assistant_service = InvalidEducationService()
+        response = await client.post("/api/v1/assistant", json={
+            "request_id": REQUEST_ID,
+            "request_type": "education",
+            "language": "ar",
+            "question": "ما هو ضغط الدم؟",
+            "facts": [],
+        })
+
+    assert response.status_code == 500
+    assert response.json() == {"error": {"code": "internal_error", "message": "An internal error occurred."}}
+    assert "f_missing1" not in response.text
+
+
+async def test_fact_grounded_endpoint_still_rejects_completed_output_without_fact_references():
+    class MissingReferenceProvider:
+        async def generate(self, request):
+            return ProviderResult(content={"explanation": "إجابة بلا مرجع."}, provider="fake", model="test-model")
+
+    async with enabled_client(MissingReferenceProvider()) as (_, client):
+        response = await client.post("/api/v1/assistant", json=summary_payload())
+
+    assert response.status_code == 200
+    result = AssistantResponse.model_validate_json(response.text)
+    assert result.status is AssistantStatus.ERROR
+    assert result.error_category == "invalid_output"
+    assert result.facts == [] and result.referenced_fact_ids == []
+
+
+async def test_education_endpoint_rejects_patient_context_or_facts():
+    async with enabled_client(FakeProvider()) as (_, client):
+        response = await client.post("/api/v1/assistant", json={
+            "request_id": REQUEST_ID,
+            "request_type": "education",
+            "language": "ar",
+            "question": "ما هو ضغط الدم؟",
+            "facts": [{
+                "fact_id": "f_1234abcd",
+                "fact_type": "reading_count",
+                "value": {"kind": "count", "metric": "bp_reading_count", "value": 1},
+            }],
+        })
+
+    assert response.status_code == 422
 
 
 async def test_invalid_schema_rejects_free_text_question_safely(client):

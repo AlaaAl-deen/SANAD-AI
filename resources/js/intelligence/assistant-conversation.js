@@ -67,6 +67,7 @@ function initializeSection(section, dependencies) {
         busy: false,
         sequence: 0,
         controller: null,
+        contextToken: null,
         messages: [],
         form,
         input,
@@ -120,6 +121,8 @@ async function submitQuestion(section, state) {
     state.input.value = '';
 
     const sequence = ++state.sequence;
+    const contextToken = state.contextToken;
+    state.contextToken = null;
     const controller = new AbortController();
     state.controller = controller;
     state.busy = true;
@@ -130,7 +133,7 @@ async function submitQuestion(section, state) {
     try {
         const response = await state.httpClient.post(
             state.endpoint,
-            { message: question },
+            contextToken ? { message: question, context_token: contextToken } : { message: question },
             {
                 timeout: REQUEST_TIMEOUT_MS,
                 signal: controller.signal,
@@ -142,6 +145,9 @@ async function submitQuestion(section, state) {
         if (sequence !== state.sequence || !state.active) return;
 
         const result = response?.data;
+        state.contextToken = typeof result?.conversation_context === 'string'
+            && /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(result.conversation_context)
+            ? result.conversation_context : null;
         if (result?.status === 'completed' && typeof result.explanation === 'string' && result.explanation.trim() !== '') {
             state.messages.push({ role: 'assistant', text: result.explanation });
             renderMessage(state, 'assistant', result.explanation);
@@ -199,6 +205,7 @@ function clearConversation(section, state) {
     state.controller = null;
     state.busy = false;
     state.messages = [];
+    state.contextToken = null;
     state.messageList.replaceChildren();
     state.input.value = '';
     state.loading.hidden = true;

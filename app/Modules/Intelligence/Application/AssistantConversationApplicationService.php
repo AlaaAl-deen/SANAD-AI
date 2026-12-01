@@ -6,6 +6,7 @@ use App\Modules\CareNetwork\Contracts\PatientDataAccessContract;
 use App\Modules\CareNetwork\Domain\PermissionGroup;
 use App\Modules\HealthData\Application\HealthReadingManager;
 use App\Modules\Intelligence\Services\AssistantServiceClient;
+use App\Modules\Intelligence\Exceptions\AssistantTurnDeadlineExceededException;
 use App\Modules\MedicationAdherence\Application\AssistantMedicationReadService;
 use App\Modules\MedicationManagement\Contracts\MedicationScheduleReadContract;
 use Carbon\CarbonImmutable;
@@ -31,29 +32,51 @@ final class AssistantConversationApplicationService
         private readonly MedicationScheduleReadContract $medicationSchedules,
         private readonly AssistantMedicationReadService $medicationReads,
         private readonly AssistantMedicationFactBuilder $medicationFacts,
+        private readonly AnalyticsOperationPlanValidator $operationPlans,
+        private readonly AnalyticsV2ConversationService $analyticsV2,
+        private readonly AssistantConversationContext $conversationContext,
     ) {}
 
     /**
-     * @param  array{message: string, start_date?: string, end_date?: string, timezone?: string}  $input
+     * @param  array{message: string, start_date?: string, end_date?: string, timezone?: string, context_token?: string}  $input
      * @return array<string, mixed>
      */
     public function receive(Authenticatable $principal, int $patientId, array $input): array
     {
         $id = (string) Str::uuid();
+        $deadline = AssistantTurnDeadline::start(30.0);
         $zoneName = $input['timezone'] ?? config('services.intelligence.assistant_timezone', 'Asia/Aden');
         $zone = new DateTimeZone($zoneName);
-        $asOf = CarbonImmutable::now($zone)->toDateString();
+        $turnAsOf = CarbonImmutable::now('UTC');
+        $asOf = $turnAsOf->setTimezone($zone)->toDateString();
+        $isWeeklyFollowUp = AssistantConversationContext::isGlucoseWeeklyFollowUp($input['message']);
+        $followUpReference = $isWeeklyFollowUp
+            ? $this->conversationContext->resolve($input['context_token'] ?? null, $principal, $patientId)
+            : null;
+        if ($isWeeklyFollowUp && $followUpReference === null) {
+            return $this->safeFailure($id, 'unsupported_input', 'ما المؤشر الصحي الذي تريد مقارنته بالأسبوع الماضي؟ اسأل أولاً عن تحليل محدد ثم أعد طلب المقارنة.');
+        }
         $context = ['timezone' => $zoneName, 'as_of' => $asOf];
+        if ($followUpReference !== null) $context['follow_up_reference'] = $followUpReference;
         if (isset($input['start_date'])) {
             $context += ['period' => 'custom', 'start_date' => $input['start_date'], 'end_date' => $input['end_date']];
         }
 
         try {
-            $plan = $this->client->plan(['request_id' => $id, 'question' => $input['message'], 'context' => $context]);
+            $plan = $this->client->planTurn(['request_id' => $id, 'question' => $input['message'], 'context' => $context], $deadline);
+        } catch (AssistantTurnDeadlineExceededException) {
+            return $this->safeFailure($id, 'timeout', 'استغرق إعداد الإجابة وقتاً أطول من المسموح. حاول مرة أخرى.');
         } catch (Throwable) {
             return $this->safeFailure($id, 'unavailable', 'تعذر الوصول إلى المساعد حالياً. حاول مرة أخرى لاحقاً.');
         }
 
+        if (($plan['status'] ?? null) === 'ambiguous') {
+            return $this->safeFailure(
+                $id,
+                'unsupported_input',
+                'هل ترغب في معلومات عامة عن هذا الموضوع، أم في تحليل قراءة صحية مسجلة؟ لا أستطيع الحكم على حالتك دون تقييم مناسب.',
+            );
+        }
         if (($plan['status'] ?? null) !== 'planned') {
             return $this->safeFailure(
                 $id,
@@ -62,7 +85,52 @@ final class AssistantConversationApplicationService
             );
         }
 
-        $query = $this->plans->validate($plan, $input, $zoneName);
+        // Education is a fact-free path. It must exit before analytics plan
+        // validation, patient authorization for reading access, or retrieval.
+        if (($plan['plan_type'] ?? null) === 'education') {
+            try {
+                $response = $this->client->respond([
+                    'request_id' => $id,
+                    'request_type' => 'education',
+                    'language' => 'ar',
+                    'question' => $input['message'],
+                    'facts' => [],
+                ], $deadline);
+                return $response;
+            } catch (AssistantTurnDeadlineExceededException) {
+                return $this->safeFailure($id, 'timeout', 'استغرق إعداد الإجابة وقتاً أطول من المسموح. حاول مرة أخرى.');
+            } catch (Throwable) {
+                return $this->safeFailure($id, 'unavailable', 'تعذر إعداد الإجابة التعليمية حالياً. حاول مرة أخرى لاحقاً.');
+            }
+        }
+
+        try {
+            $validated = $this->operationPlans->validate($plan, $input, $zoneName, $asOf);
+        } catch (Throwable) {
+            return $this->safeFailure($id, 'unsupported_input', 'تعذر تحديد التحليل المطلوب بأمان.');
+        }
+        if ($validated['variant'] === 'analytics_operations') {
+            try {
+                $deadline->remainingSeconds();
+                $built = $this->analyticsV2->execute($principal, $patientId, $validated, ['request_id'=>$id], $zoneName, $turnAsOf, $deadline);
+                $scope = count(array_unique(array_column($validated['operations'], 'metric'))) === 1
+                    ? $validated['operations'][0]['metric'] : 'overall';
+                $response = $this->client->respond([
+                    'request_id'=>$id,'request_type'=>'conversation','language'=>'ar',
+                    'context'=>array_filter(['period'=>'custom','timezone'=>$zoneName,'as_of'=>$asOf,
+                        'follow_up_reference'=>$followUpReference]),
+                    'intent'=>'direct_query','scope'=>$scope,'question'=>$input['message'],'facts'=>$built['facts'],
+                ], $deadline);
+                $response['result_metadata']=['analytics_status'=>$built['analytics_status'],'operations'=>$built['operations']];
+                if ($this->canEstablishGlucoseAverageContext($validated, $built, $response)) {
+                    $response['conversation_context'] = $this->conversationContext->issue($principal, $patientId);
+                }
+                return $response;
+            } catch (AuthorizationException|ValidationException $exception) { throw $exception; }
+            catch (AssistantTurnDeadlineExceededException) { return $this->safeFailure($id,'timeout','استغرق إعداد الإجابة وقتاً أطول من المسموح. حاول مرة أخرى.'); }
+            catch (Throwable) { return $this->safeFailure($id,'unavailable','تعذر إعداد الإجابة حالياً. حاول مرة أخرى لاحقاً.'); }
+        }
+        $query = $validated;
         $queryType = $query['query_type'];
 
         // Medication lists have unresolved product semantics and must not be
@@ -88,6 +156,7 @@ final class AssistantConversationApplicationService
         $endUtc = CarbonImmutable::parse($endDate, $zone)->addDay()->startOfDay()->utc();
 
         try {
+            $deadline->remainingSeconds();
             $this->authorizeQuery($principal, $patientId, $queryType);
             $resultMetadata = null;
 
@@ -112,7 +181,7 @@ final class AssistantConversationApplicationService
                     'start_date' => $startDate,
                     'end_date' => $endDate,
                     'include_comparison' => false,
-                ]);
+                ], $deadline);
                 $built = $this->summaryFacts->build($analytics);
                 $types = $query['metric'] === 'blood_pressure'
                     ? ['bp_reading_count', 'systolic', 'diastolic', 'pulse']
@@ -160,6 +229,7 @@ final class AssistantConversationApplicationService
 
             // Recheck the same authorization domain after retrieval and
             // immediately before any facts leave Laravel for Python.
+            $deadline->remainingSeconds();
             $this->authorizeQuery($principal, $patientId, $queryType);
             $response = $this->client->respond([
                 'request_id' => $id,
@@ -170,7 +240,7 @@ final class AssistantConversationApplicationService
                 'scope' => $this->scopeFor($queryType, $query['metric']),
                 'question' => $input['message'],
                 'facts' => $facts,
-            ]);
+            ], $deadline);
 
             if ($resultMetadata !== null) {
                 $response['result_metadata'] = $resultMetadata;
@@ -185,6 +255,8 @@ final class AssistantConversationApplicationService
             return $response;
         } catch (AuthorizationException|ValidationException $exception) {
             throw $exception;
+        } catch (AssistantTurnDeadlineExceededException) {
+            return $this->safeFailure($id, 'timeout', 'استغرق إعداد الإجابة وقتاً أطول من المسموح. حاول مرة أخرى.');
         } catch (Throwable) {
             return $this->safeFailure($id, 'unavailable', 'تعذر إعداد الإجابة حالياً. حاول مرة أخرى لاحقاً.');
         }
@@ -283,5 +355,65 @@ final class AssistantConversationApplicationService
             'error_category' => $category,
             'message' => $message,
         ];
+    }
+
+    private function canEstablishGlucoseAverageContext(array $plan, array $built, array $response): bool
+    {
+        $operations = $plan['operations'] ?? [];
+        $metadata = $built['operations'] ?? [];
+        $facts = $built['facts'] ?? [];
+        $analyticsStatus = $built['analytics_status'] ?? null;
+        if (($response['status'] ?? null) !== 'completed'
+            || ! in_array($analyticsStatus, ['completed', 'partial'], true)
+            || ! is_array($operations) || ! is_array($metadata) || ! is_array($facts)
+            || count($operations) !== 1 || count($metadata) !== 1 || count($facts) !== 1) return false;
+        if (! is_array($operations[0] ?? null) || ! is_array($metadata[0] ?? null) || ! is_array($facts[0] ?? null)) return false;
+
+        $operation = $operations[0];
+        $result = $metadata[0];
+        $fact = $facts[0];
+        $value = $fact['value'] ?? null;
+        if (($operation['operation_id'] ?? null) !== 'glucose_average_last_7_days'
+            || ($operation['operation'] ?? null) !== 'aggregate'
+            || ($operation['metric'] ?? null) !== 'blood_glucose'
+            || ($result['operation_id'] ?? null) !== 'glucose_average_last_7_days'
+            || ($result['status'] ?? null) !== $analyticsStatus
+            || ! in_array($result['status'] ?? null, ['completed', 'partial'], true)
+            || ($fact['fact_type'] ?? null) !== 'analytics_operation'
+            || ! is_array($value)
+            || ($value['kind'] ?? null) !== 'analytics_operation'
+            || ($value['operation_id'] ?? null) !== 'glucose_average_last_7_days'
+            || ($value['operation'] ?? null) !== 'aggregate'
+            || ($value['metric'] ?? null) !== 'blood_glucose'
+            || ($value['status'] ?? null) !== $result['status']
+            || ($value['error_code'] ?? null) !== null) return false;
+
+        $periodId = $operation['period_id'] ?? null;
+        $periods = $plan['periods'] ?? [];
+        $factPeriods = $value['periods'] ?? null;
+        $data = $value['data'] ?? null;
+        if (! is_string($periodId) || ! is_array($periods) || count($periods) !== 1
+            || ! is_array($factPeriods) || count($factPeriods) !== 1
+            || ! is_array($periods[0] ?? null) || ($periods[0]['period_id'] ?? null) !== $periodId
+            || ! is_array($factPeriods[0] ?? null)
+            || ($factPeriods[0]['period_id'] ?? null) !== $periodId
+            || ($factPeriods[0]['start_date'] ?? null) !== ($periods[0]['start_date'] ?? null)
+            || ($factPeriods[0]['end_date'] ?? null) !== ($periods[0]['end_date'] ?? null)
+            || ! is_array($data) || ($data['kind'] ?? null) !== 'aggregate'
+            || ($data['metric'] ?? null) !== 'blood_glucose' || ($data['period_id'] ?? null) !== $periodId
+            || ($data['unit'] ?? null) !== 'mmol/L' || ($data['blood_pressure'] ?? null) !== null) return false;
+
+        $readingCount = $data['reading_count'] ?? null;
+        $glucose = $data['glucose'] ?? null;
+        if (! is_int($readingCount) || $readingCount < 1 || $readingCount > 40_000 || ! is_array($glucose)
+            || ($glucose['reading_count'] ?? null) !== $readingCount) return false;
+        $mean = $glucose['mean'] ?? null;
+        $minimum = $glucose['minimum'] ?? null;
+        $maximum = $glucose['maximum'] ?? null;
+        if (! is_string($mean) || ! is_string($minimum) || ! is_string($maximum)
+            || preg_match('/^[0-9]+\.[0-9]{2}$/D', $mean) !== 1
+            || preg_match('/^[0-9]+\.[0-9]{2}$/D', $minimum) !== 1
+            || preg_match('/^[0-9]+\.[0-9]{2}$/D', $maximum) !== 1) return false;
+        return (float) $minimum <= (float) $mean && (float) $mean <= (float) $maximum;
     }
 }
