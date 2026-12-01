@@ -122,13 +122,47 @@ class AnalyticsApplicationServiceTest extends TestCase
 
         $this->fakeSuccess();
         $this->service($this->authorizedManager($principal), $repository)
-            ->analyze($principal, self::PATIENT_ID, ['period' => '7d', 'timezone' => 'UTC']);
+            ->analyze($principal, self::PATIENT_ID, ['period' => '7d', 'timezone' => 'UTC'], turnAsOf: new DateTimeImmutable($frozenInstant));
 
         Http::assertSent(static fn (Request $request): bool => $request->data()['as_of'] === '2026-11-23T22:30:00.123456Z'
             && (new DateTimeImmutable($request->data()['as_of']))->format('U.u')
                 === (new DateTimeImmutable($frozenInstant))->format('U.u')
             && $request->data()['analysis_period']['current_window']['end_utc'] === '2026-11-23T22:30:00.123456Z'
         );
+    }
+
+    public function test_supplied_turn_as_of_is_used_even_if_a_later_clock_time_is_observed(): void
+    {
+        $turnAsOf = new DateTimeImmutable('2026-11-23T09:00:00.123456Z');
+        CarbonImmutable::setTestNow('2026-11-23T12:00:00Z');
+        $principal = $this->selfPrincipal();
+        $repository = Mockery::mock(AnalyticsReadingRepository::class);
+        $repository->shouldReceive('bloodPressure')->once()->withArgs(fn ($id, $start, $end): bool =>
+            $id === self::PATIENT_ID && $end->format('Y-m-d\\TH:i:s.u\\Z') === '2026-11-23T09:00:00.123456Z'
+        )->andReturn([
+            $this->pressure('2026-11-23T09:00:00.123455Z'),
+            $this->pressure('2026-11-23T09:00:00.123456Z'),
+            $this->pressure('2026-11-23T09:00:00.123457Z'),
+        ]);
+        $repository->shouldReceive('bloodGlucose')->once()->withArgs(fn ($id, $start, $end): bool =>
+            $id === self::PATIENT_ID && $end->format('Y-m-d\\TH:i:s.u\\Z') === '2026-11-23T09:00:00.123456Z'
+        )->andReturn([]);
+
+        $this->fakeSuccess();
+        $this->service($this->authorizedManager($principal), $repository)->analyze(
+            $principal,
+            self::PATIENT_ID,
+            ['period' => 'custom', 'timezone' => 'Asia/Aden', 'start_date' => '2026-11-23', 'end_date' => '2026-11-23'],
+            turnAsOf: $turnAsOf,
+        );
+
+        Http::assertSent(static function (Request $request): bool {
+            $data = $request->data();
+            return $data['as_of'] === '2026-11-23T09:00:00.123456Z'
+                && $data['analysis_period']['current_window']['end_utc'] === '2026-11-23T09:00:00.123456Z'
+                && array_column($data['current_readings']['blood_pressure_readings'], 'measured_at')
+                    === ['2026-11-23T09:00:00.123455Z'];
+        });
     }
 
     public function test_preset_period_uses_selected_timezone_date_when_it_differs_from_utc_date(): void
@@ -186,69 +220,68 @@ class AnalyticsApplicationServiceTest extends TestCase
         );
     }
 
-    public function test_as_of_boundary_readings_are_sent_for_python_classification_with_half_open_window(): void
+    public function test_as_of_boundary_readings_are_excluded_before_the_v1_request_is_built(): void
     {
         $asOf = '2026-11-23T09:00:00.500000Z';
         CarbonImmutable::setTestNow($asOf);
         $principal = $this->selfPrincipal();
         $repository = Mockery::mock(AnalyticsReadingRepository::class);
-        $repository->shouldReceive('bloodPressure')->once()->withArgs(fn ($id, $start, $nominalEnd): bool => $id === self::PATIENT_ID
-            && $nominalEnd->format('Y-m-d\\TH:i:s\\Z') === '2026-11-24T00:00:00Z'
+        $repository->shouldReceive('bloodPressure')->once()->withArgs(fn ($id, $start, $effectiveEnd): bool => $id === self::PATIENT_ID
+            && $effectiveEnd->format('Y-m-d\\TH:i:s.u\\Z') === $asOf
         )->andReturn([
             $this->pressure('2026-11-23T09:00:00.499999Z'),
             $this->pressure($asOf),
             $this->pressure('2026-11-23T09:00:00.500001Z'),
             $this->pressure('2026-11-24T00:00:00Z'),
         ]);
-        $repository->shouldReceive('bloodGlucose')->once()->andReturn([]);
+        $repository->shouldReceive('bloodGlucose')->once()->withArgs(fn ($id, $start, $effectiveEnd): bool =>
+            $effectiveEnd->format('Y-m-d\\TH:i:s.u\\Z') === $asOf
+        )->andReturn([]);
 
         $this->fakeSuccess();
         $this->service($this->authorizedManager($principal), $repository)
-            ->analyze($principal, self::PATIENT_ID, ['period' => '7d', 'timezone' => 'UTC']);
+            ->analyze($principal, self::PATIENT_ID, ['period' => '7d', 'timezone' => 'UTC'], turnAsOf: new DateTimeImmutable($asOf));
 
         Http::assertSent(static function (Request $request) use ($asOf): bool {
             $readings = $request->data()['current_readings']['blood_pressure_readings'];
 
             return $request->data()['as_of'] === $asOf
                 && $request->data()['analysis_period']['current_window']['end_utc'] === $asOf
-                && count($readings) === 3
-                && $readings[0]['measured_at'] === '2026-11-23T09:00:00.499999Z'
-                && $readings[1]['measured_at'] === $asOf
-                && $readings[2]['measured_at'] === '2026-11-23T09:00:00.500001Z';
+                && count($readings) === 1
+                && $readings[0]['measured_at'] === '2026-11-23T09:00:00.499999Z';
         });
     }
 
-    public function test_retrieval_uses_nominal_current_range_and_includes_post_as_of_readings(): void
+    public function test_retrieval_uses_effective_current_range_and_excludes_post_as_of_readings(): void
     {
         $principal = $this->selfPrincipal();
         $repository = Mockery::mock(AnalyticsReadingRepository::class);
         $repository->shouldReceive('bloodPressure')->once()->withArgs(function ($id, $start, $end): bool {
             return $id === self::PATIENT_ID
                 && $start->format('Y-m-d\TH:i:s\Z') === '2026-11-16T21:00:00Z'
-                && $end->format('Y-m-d\TH:i:s\Z') === '2026-11-23T21:00:00Z';
+                && $end->format('Y-m-d\\TH:i:s.u\\Z') === '2026-11-23T09:00:00.000000Z';
         })->andReturn($this->readingSet([
             $this->pressure('2026-11-16T21:00:00Z', pulse: null),
             $this->pressure(self::AS_OF, pulse: 75),
             $this->pressure('2026-11-23T10:00:00Z', pulse: null),
             $this->pressure('2026-11-23T21:00:00Z', pulse: 90),
         ]));
-        $repository->shouldReceive('bloodGlucose')->once()->andReturn($this->readingSet());
+        $repository->shouldReceive('bloodGlucose')->once()->withArgs(fn ($id, $start, $end): bool =>
+            $id === self::PATIENT_ID && $end->format('Y-m-d\\TH:i:s.u\\Z') === '2026-11-23T09:00:00.000000Z'
+        )->andReturn($this->readingSet());
 
         $this->fakeSuccess();
         $this->service($this->authorizedManager($principal), $repository)
-            ->analyze($principal, self::PATIENT_ID, ['period' => '7d', 'timezone' => 'Asia/Riyadh']);
+            ->analyze($principal, self::PATIENT_ID, ['period' => '7d', 'timezone' => 'Asia/Riyadh'], turnAsOf: new DateTimeImmutable(self::AS_OF));
 
         Http::assertSent(static function (Request $request): bool {
             $pressure = $request->data()['current_readings']['blood_pressure_readings'];
 
-            return count($pressure) === 3
+            return count($pressure) === 1
                 && $pressure[0] === [
                     'measured_at' => '2026-11-16T21:00:00.000000Z',
                     'systolic' => 120, 'diastolic' => 80, 'pulse' => null, 'unit' => 'mmHg',
-                ]
-                && $pressure[1]['measured_at'] === '2026-11-23T09:00:00.000000Z'
-                && $pressure[2]['measured_at'] === '2026-11-23T10:00:00.000000Z'
-                && $pressure[2]['pulse'] === null;
+                ];
         });
     }
 
@@ -393,7 +426,7 @@ class AnalyticsApplicationServiceTest extends TestCase
             asOf: new DateTimeImmutable(self::AS_OF),
             selection: ['period' => '7d', 'timezone' => 'UTC', 'start_date' => null, 'end_date' => null],
             currentWindow: ['start_utc' => new DateTimeImmutable('2026-11-17T00:00:00Z'), 'end_utc' => new DateTimeImmutable(self::AS_OF)],
-            currentNominalEnd: new DateTimeImmutable('2026-11-24T00:00:00Z'),
+            currentReadingEnd: new DateTimeImmutable('2026-11-24T00:00:00Z'),
             comparisonWindow: null,
             currentPressure: [$this->pressure('2026-02-30 08:00:00')], currentGlucose: [], comparisonPressure: null, comparisonGlucose: null,
         );
@@ -410,7 +443,7 @@ class AnalyticsApplicationServiceTest extends TestCase
             asOf: new DateTimeImmutable(self::AS_OF),
             selection: ['period' => 'custom', 'timezone' => 'UTC', 'start_date' => '2026-11-02', 'end_date' => '2026-11-02'],
             currentWindow: ['start_utc' => new DateTimeImmutable('2026-11-02T00:00:00Z'), 'end_utc' => new DateTimeImmutable('2026-11-03T00:00:00Z')],
-            currentNominalEnd: new DateTimeImmutable('2026-11-03T00:00:00Z'),
+            currentReadingEnd: new DateTimeImmutable('2026-11-03T00:00:00Z'),
             comparisonWindow: null,
             currentPressure: [$this->pressure('2026-11-02 08:30:00')],
             currentGlucose: [], comparisonPressure: null, comparisonGlucose: null,
@@ -426,7 +459,7 @@ class AnalyticsApplicationServiceTest extends TestCase
             asOf: new DateTimeImmutable(self::AS_OF),
             selection: ['period' => '7d', 'timezone' => 'UTC', 'start_date' => null, 'end_date' => null],
             currentWindow: ['start_utc' => new DateTimeImmutable('2026-11-17T00:00:00Z'), 'end_utc' => new DateTimeImmutable(self::AS_OF)],
-            currentNominalEnd: new DateTimeImmutable('2026-11-24T00:00:00Z'),
+            currentReadingEnd: new DateTimeImmutable('2026-11-24T00:00:00Z'),
             comparisonWindow: null,
             currentPressure: [
                 $this->pressure('2026-11-20 08:00:00', timestampStatus: 'resolved'),

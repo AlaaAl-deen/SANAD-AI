@@ -292,9 +292,14 @@ def _run_missing_days(operation: MissingDaysOperationInput, period: PeriodInput,
         kind="missing_days",
         metric=operation.metric,
         period_id=period.period_id,
-        fully_missing_days=[day for day, label in covered if label == "complete_day" and counts[day] == 0],
+        fully_missing_days=(
+            [] if not readings else
+            [day for day, label in covered if label == "complete_day" and counts[day] == 0]
+        ),
         partial_coverage_days=[day for day, label in covered if label != "complete_day"],
     )
+    if not readings:
+        return "no_data", data
     return (
         "partial"
         if _effective_end(period, request.as_of) < period.window.end_utc

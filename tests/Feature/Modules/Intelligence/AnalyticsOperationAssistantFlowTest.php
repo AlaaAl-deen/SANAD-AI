@@ -98,6 +98,35 @@ final class AnalyticsOperationAssistantFlowTest extends TestCase
         $this->assertArrayNotHasKey('id',$payload['reading_sets'][0]['blood_glucose_readings'][0]);
     }
 
+    public function test_personal_glucose_maximum_uses_v2_extrema_instead_of_generic_ambiguity(): void
+    {
+        CarbonImmutable::setTestNow(new CarbonImmutable('2025-01-07T12:00:00Z'));
+        try {
+            [$actor,$patient]=$this->patient(true);
+            $this->reading($patient->id,$actor->id,'5.200','2025-01-03 08:00:00');
+            $periods=[['period_id'=>'blood_glucose_requested_period','start_date'=>'2025-01-01','end_date'=>'2025-01-07']];
+            $operations=[['operation_id'=>'blood_glucose_maximum_requested_period','operation'=>'extrema',
+                'metric'=>'blood_glucose','period_id'=>'blood_glucose_requested_period']];
+            $this->fakeTurn($operations,$periods);
+
+            $response=$this->actingAs($actor)->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',[
+                'message'=>'ما أعلى قراءة سكر عندي خلال هذا الشهر؟','timezone'=>'Asia/Aden',
+            ]);
+
+            $response->assertOk()->assertJsonPath('status','completed')
+                ->assertJsonPath('result_metadata.operations.0.operation_id','blood_glucose_maximum_requested_period')
+                ->assertJsonPath('facts.0.value.operation','extrema')
+                ->assertJsonPath('facts.0.value.metric','blood_glucose')
+                ->assertJsonPath('facts.0.value.periods.0.start_date','2025-01-01')
+                ->assertJsonPath('facts.0.value.periods.0.end_date','2025-01-07');
+            $this->assertSame('/api/v2/analytics',$this->path($this->sent[1]['url']));
+            $this->assertSame(['extrema'],array_column($this->sent[1]['data']['operations'],'operation'));
+            $this->assertSame('blood_glucose', $this->sent[1]['data']['operations'][0]['metric']);
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
     public function test_pairwise_comparison_is_sent_as_one_v2_operation(): void
     {
         [$actor,$patient]=$this->patient(true);
@@ -527,6 +556,33 @@ final class AnalyticsOperationAssistantFlowTest extends TestCase
         }
     }
 
+    public function test_empty_current_month_glucose_missing_days_preserves_no_data_and_incomplete_today(): void
+    {
+        CarbonImmutable::setTestNow(new CarbonImmutable('2026-11-15T09:30:00Z'));
+        try {
+            [$actor,$patient]=$this->patient(true);
+            $periods=[['period_id'=>'glucose_current_month','start_date'=>'2026-11-01','end_date'=>'2026-11-15']];
+            $operations=[['operation_id'=>'glucose_missing_days_current_month','operation'=>'missing_days',
+                'metric'=>'blood_glucose','period_id'=>'glucose_current_month']];
+            $this->fakeTurn($operations,$periods,['no_data']);
+
+            $response=$this->actingAs($actor)->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',[
+                'message'=>'ما الأيام التي لم أسجل فيها السكر هذا الشهر؟','timezone'=>'Asia/Aden',
+            ]);
+            $response->assertOk()->assertJsonPath('status','completed')
+                ->assertJsonPath('result_metadata.operations.0.status','no_data')
+                ->assertJsonPath('facts.0.value.status','no_data')
+                ->assertJsonPath('facts.0.value.data.fully_missing_days',[])
+                ->assertJsonPath('facts.0.value.data.partial_coverage_days',['2026-11-15']);
+
+            $analyticsRequest=$this->sent[1]['data'];
+            $this->assertSame([],$analyticsRequest['reading_sets'][0]['blood_glucose_readings']);
+            $this->assertSame('2026-11-15T09:30:00.000000Z',$analyticsRequest['as_of']);
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
     public function test_compound_operation_failure_keeps_independent_successful_results(): void
     {
         [$actor,$patient]=$this->patient(true);
@@ -718,18 +774,79 @@ final class AnalyticsOperationAssistantFlowTest extends TestCase
         $response->assertForbidden(); Http::assertNothingSent(); $this->assertSame([],$queries);
     }
 
-    public function test_legacy_statistics_plan_still_calls_v1_analytics(): void
+    public function test_legacy_statistics_count_plan_uses_v1_and_preserves_named_month_window(): void
     {
         [$actor,$patient]=$this->patient(true);
+        CarbonImmutable::setTestNow(new CarbonImmutable('2026-11-30T09:30:00Z'));
+        $this->reading($patient->id,$actor->id,'5.600','2026-11-25 07:35:58');
         $this->sent=[];
         Http::fake(function(Request $request) {
             $this->sent[]=['url'=>$request->url(),'data'=>$request->data()];
-            if($this->path($request->url())==='/api/v2/assistant/plan') return Http::response($this->legacyPlan('statistics','blood_glucose'),200);
-            if($this->path($request->url())==='/api/v1/analytics') return Http::response([],200);
+            if($this->path($request->url())==='/api/v2/assistant/plan') return Http::response(array_merge(
+                $this->legacyPlan('statistics','blood_glucose'), ['start_date'=>'2026-11-01','end_date'=>'2026-11-30'],
+            ),200);
+            if($this->path($request->url())==='/api/v1/analytics') return Http::response($this->legacyAnalyticsResponse($request->data()),200);
+            if($this->path($request->url())==='/api/v1/assistant') {
+                $facts=array_map(static fn(array $fact):array=>[...$fact,'unit'=>$fact['unit']??null],$request->data()['facts']);
+                return Http::response(['request_id'=>$request->data()['request_id'],'status'=>'completed','language'=>'ar',
+                    'facts'=>$facts,'explanation'=>'تم عرض عدد القراءات للفترة المحددة.','referenced_fact_ids'=>array_column($facts,'fact_id'),
+                    'error_category'=>null],200);
+            }
             return Http::response([],200);
         });
-        $this->actingAs($actor)->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',['message'=>'ما متوسط السكر؟'])->assertOk()->assertJsonPath('error_category','unavailable');
+        try {
+            $this->actingAs($actor)->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',[
+                'message'=>'كم عدد قراءات سكر الدم التي سجلتها خلال شهر نوفمبر 2026؟',
+            ])->assertOk()->assertJsonPath('status','completed');
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
         $this->assertSame('/api/v1/analytics',$this->path($this->sent[1]['url']));
+        $this->assertSame('2026-11-01',$this->sent[1]['data']['analysis_period']['start_date']);
+        $this->assertSame('2026-11-30',$this->sent[1]['data']['analysis_period']['end_date']);
+        $this->assertCount(1,$this->sent[1]['data']['current_readings']['blood_glucose_readings']);
+        $this->assertSame('5.600',$this->sent[1]['data']['current_readings']['blood_glucose_readings'][0]['value']);
+        $this->assertFalse(collect($this->sent)->contains(fn($call)=>$this->path($call['url'])==='/api/v2/analytics'));
+        $this->assertSame('2026-11-01',$this->sent[2]['data']['context']['start_date']);
+        $this->assertSame('2026-11-30',$this->sent[2]['data']['context']['end_date']);
+    }
+
+    public function test_qualitative_glucose_status_plan_uses_v1_statistics_and_forwards_period_dates(): void
+    {
+        [$actor,$patient]=$this->patient(true);
+        CarbonImmutable::setTestNow(new CarbonImmutable('2026-11-30T09:30:00Z'));
+        $this->reading($patient->id,$actor->id,'5.600','2026-11-25 07:35:58');
+        $this->sent=[];
+        Http::fake(function(Request $request) {
+            $this->sent[]=['url'=>$request->url(),'data'=>$request->data()];
+            $path=$this->path($request->url());
+            if($path==='/api/v2/assistant/plan') return Http::response(array_merge(
+                $this->legacyPlan('statistics','blood_glucose'), ['start_date'=>'2026-11-24','end_date'=>'2026-11-30'],
+            ),200);
+            if($path==='/api/v1/analytics') return Http::response($this->legacyAnalyticsResponse($request->data()),200);
+            if($path==='/api/v1/assistant') {
+                $facts=array_map(static fn(array $fact):array=>[...$fact,'unit'=>$fact['unit']??null],$request->data()['facts']);
+                return Http::response(['request_id'=>$request->data()['request_id'],'status'=>'completed','language'=>'ar',
+                    'facts'=>$facts,'explanation'=>'ملخص تجريبي.','referenced_fact_ids'=>array_column($facts,'fact_id'),
+                    'error_category'=>null],200);
+            }
+            return Http::response([],500);
+        });
+
+        try {
+            $this->actingAs($actor)->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',[
+                'message'=>'هل كان السكر مرتفعًا الأسبوع الماضي؟',
+            ])->assertOk()->assertJsonPath('status','completed');
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+
+        $this->assertSame('/api/v1/analytics',$this->path($this->sent[1]['url']));
+        $this->assertSame('/api/v1/assistant',$this->path($this->sent[2]['url']));
+        $this->assertSame('blood_glucose',$this->sent[2]['data']['scope']);
+        $this->assertSame('هل كان السكر مرتفعًا الأسبوع الماضي؟',$this->sent[2]['data']['question']);
+        $this->assertSame('2026-11-24',$this->sent[2]['data']['context']['start_date']);
+        $this->assertSame('2026-11-30',$this->sent[2]['data']['context']['end_date']);
         $this->assertFalse(collect($this->sent)->contains(fn($call)=>$this->path($call['url'])==='/api/v2/analytics'));
     }
 
@@ -773,7 +890,8 @@ final class AnalyticsOperationAssistantFlowTest extends TestCase
         $this->sent=[]; $this->plan=['periods'=>$periods,'operations'=>$operations]; $this->outcomes=$outcomes;
         Http::fake(function(Request $request) use($unknownSource) {
             $url=$this->path($request->url()); $data=$request->data(); $this->sent[]=['url'=>$request->url(),'data'=>$data];
-            if($url==='/api/v2/assistant/plan') return Http::response(['status'=>'planned','plan_type'=>'analytics_operations','query_type'=>null,'metric'=>null,'start_date'=>null,'end_date'=>null,...$this->plan],200);
+            if($url==='/api/v2/assistant/plan') return Http::response(['status'=>'planned','plan_type'=>'analytics_operations','clarification_target'=>null,
+                'query_type'=>null,'metric'=>null,'start_date'=>null,'end_date'=>null,...$this->plan],200);
             if($url==='/api/v2/analytics') {
                 $results=[]; foreach($data['operations'] as $index=>$operation) $results[]=$this->v2Result($operation,$data,$this->outcomes[$index]??'completed',$unknownSource);
                 $failures=count(array_filter($results,fn($row)=>in_array($row['status'],['failed','unsupported'],true)));
@@ -784,6 +902,43 @@ final class AnalyticsOperationAssistantFlowTest extends TestCase
                 'explanation'=>'تم تحليل النتائج المتاحة.','referenced_fact_ids'=>array_column($data['facts'],'fact_id'),'error_category'=>null],200);
             return Http::response([],500);
         });
+    }
+
+    private function legacyAnalyticsResponse(array $request):array
+    {
+        $analysis=$request['analysis_period'];
+        $glucoseCount=count($request['current_readings']['blood_glucose_readings']);
+        $emptyStatistic=static fn(int $count=0):array=>['reading_count'=>$count,'mean'=>null,'minimum'=>null,'maximum'=>null];
+        $trend=['status'=>'not_requested','delta'=>null,'percent_delta'=>null,'direction'=>null];
+        $zero=['blood_pressure'=>0,'blood_glucose'=>0];
+        $emptyCoverage=['fully_missing_days'=>[],'partial_coverage_days'=>[]];
+        $excluded=['blood_pressure'=>['after_as_of'=>0,'outside_window'=>0],
+            'blood_glucose'=>['after_as_of'=>0,'outside_window'=>0]];
+        $coverage=['blood_pressure'=>$emptyCoverage,'blood_glucose'=>$emptyCoverage];
+        return [
+            'contract_version'=>'1','algorithm_version'=>'1.0.0','request_id'=>$request['request_id'],'status'=>'insufficient_data',
+            'analysis'=>['period'=>$analysis['period'],'timezone'=>$analysis['timezone'],'as_of'=>$request['as_of'],
+                'current_window'=>$analysis['current_window'],'comparison_window'=>null],
+            'summary'=>['blood_pressure'=>'insufficient_data','blood_glucose'=>'insufficient_data'],
+            'metrics'=>[
+                'blood_pressure'=>['reading_count'=>0,'unit'=>'mmHg','systolic'=>$emptyStatistic(),'diastolic'=>$emptyStatistic(),'pulse'=>$emptyStatistic()],
+                'blood_glucose'=>['reading_count'=>$glucoseCount,'unit'=>'mmol/L','mean'=>null,'minimum'=>null,'maximum'=>null,
+                    'by_context'=>['fasting'=>$emptyStatistic(),'after_meal'=>$emptyStatistic(),'random'=>$emptyStatistic(),
+                        'unspecified'=>$emptyStatistic($glucoseCount)]],
+            ],
+            'time_series'=>['blood_pressure'=>[],'blood_glucose'=>[]],
+            'trends'=>['systolic'=>$trend,'diastolic'=>$trend,'pulse'=>$trend,'blood_glucose'=>$trend],
+            'data_quality'=>[
+                'received'=>['current'=>['blood_pressure'=>0,'blood_glucose'=>$glucoseCount],'comparison'=>$zero],
+                'included'=>['current'=>['blood_pressure'=>0,'blood_glucose'=>$glucoseCount],'comparison'=>$zero],
+                'excluded'=>['current'=>$excluded,'comparison'=>$excluded],
+                'duplicate_timestamp_groups'=>['current'=>$zero,'comparison'=>$zero],
+                'duplicate_excess_readings'=>['current'=>$zero,'comparison'=>$zero],
+                'null_pulse_count'=>['current'=>0,'comparison'=>0],'incomplete_current_day'=>null,
+                'day_coverage'=>['current'=>$coverage,'comparison'=>$coverage],'warnings'=>[],
+            ],
+            'limitations'=>['Synthetic feature-test response.'],
+        ];
     }
 
     private function v2Result(array $operation,array $request,string $status,bool $unknownSource):array
@@ -797,7 +952,7 @@ final class AnalyticsOperationAssistantFlowTest extends TestCase
         $periodId=$ids[0]; $metric=$operation['metric'];
         $data=match($operation['operation']) {
             'aggregate'=>['kind'=>'aggregate','metric'=>$metric,'period_id'=>$periodId,'reading_count'=>$status==='no_data'?0:$count,'unit'=>$metric==='blood_glucose'?'mmol/L':'mmHg',
-                'glucose'=>$metric==='blood_glucose'?['reading_count'=>$status==='no_data'?0:$count,'mean'=>$count?'5.20':null,'minimum'=>$count?'5.20':null,'maximum'=>$count?'5.20':null]:null,
+                'glucose'=>$metric==='blood_glucose'?['reading_count'=>$status==='no_data'?0:$count,'mean'=>$status!=='no_data'&&$count?'5.20':null,'minimum'=>$status!=='no_data'&&$count?'5.20':null,'maximum'=>$status!=='no_data'&&$count?'5.20':null]:null,
                 'blood_pressure'=>$metric==='blood_pressure'?['reading_count'=>$count,'unit'=>'mmHg','systolic'=>['reading_count'=>$count,'mean'=>$count?'120.00':null,'minimum'=>$count?120:null,'maximum'=>$count?120:null],'diastolic'=>['reading_count'=>$count,'mean'=>$count?'80.00':null,'minimum'=>$count?80:null,'maximum'=>$count?80:null],'pulse'=>['reading_count'=>$count,'mean'=>$count?'70.00':null,'minimum'=>$count?70:null,'maximum'=>$count?70:null]]:null],
             'extrema'=>['kind'=>'extrema','metric'=>$metric,'period_id'=>$periodId,'source_reading_count'=>$count,
                 'glucose_minimum'=>$metric==='blood_glucose'&&$count?['value'=>'5.20','measured_at'=>$set['blood_glucose_readings'][0]['measured_at'],'source_ref'=>$unknownSource?'unknown_source_ref_000001':$set['blood_glucose_readings'][0]['source_ref']]:null,
@@ -806,6 +961,16 @@ final class AnalyticsOperationAssistantFlowTest extends TestCase
             'missing_days'=>['kind'=>'missing_days','metric'=>$metric,'period_id'=>$periodId,'fully_missing_days'=>[],'partial_coverage_days'=>[]],
             'comparison'=>$this->comparisonData($metric,$ids),
         };
+        if ($operation['operation']==='missing_days' && $status==='no_data') {
+            $period=collect($request['periods'])->firstWhere('period_id',$periodId);
+            $localAsOf=CarbonImmutable::parse($request['as_of'])->timezone('Asia/Aden')->toDateString();
+            $localPeriodEnd=CarbonImmutable::parse($period['window']['end_utc'])
+                ->timezone($request['timezone'])->subDay()->toDateString();
+            if ($localPeriodEnd===$localAsOf) $data['partial_coverage_days']=[$localAsOf];
+        }
+        if ($operation['operation']==='comparison' && $status==='no_data') {
+            $data['blood_glucose_change']=$data['systolic_change']=$data['diastolic_change']=$data['pulse_change']=null;
+        }
         return ['operation_id'=>$operation['operation_id'],'operation'=>$operation['operation'],'metric'=>$metric,'periods'=>$periodRows,'status'=>$status,'data'=>$data,'error'=>null];
     }
 

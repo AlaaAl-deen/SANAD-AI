@@ -31,7 +31,7 @@ class AnalyticsRequestBuilder
         DateTimeImmutable $asOf,
         array $selection,
         array $currentWindow,
-        DateTimeImmutable $currentNominalEnd,
+        DateTimeImmutable $currentReadingEnd,
         ?array $comparisonWindow,
         array $currentPressure,
         array $currentGlucose,
@@ -43,10 +43,10 @@ class AnalyticsRequestBuilder
             'invalid_reading_fields' => ['blood_pressure' => 0, 'blood_glucose' => 0],
         ];
 
-        [$currentPressurePayload, $skipped] = $this->mapPressure($currentPressure, $currentWindow['start_utc'], $currentNominalEnd);
+        [$currentPressurePayload, $skipped] = $this->mapPressure($currentPressure, $currentWindow['start_utc'], $currentReadingEnd);
         $omissions['unresolvable_timestamps']['blood_pressure'] += $skipped['timestamp'];
         $omissions['invalid_reading_fields']['blood_pressure'] += $skipped['fields'];
-        [$currentGlucosePayload, $skipped] = $this->mapGlucose($currentGlucose, $currentWindow['start_utc'], $currentNominalEnd);
+        [$currentGlucosePayload, $skipped] = $this->mapGlucose($currentGlucose, $currentWindow['start_utc'], $currentReadingEnd);
         $omissions['unresolvable_timestamps']['blood_glucose'] += $skipped['timestamp'];
         $omissions['invalid_reading_fields']['blood_glucose'] += $skipped['fields'];
 

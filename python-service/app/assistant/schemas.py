@@ -537,6 +537,7 @@ class AssistantTurnPlan(StrictModel):
 
     status: Literal["planned", "ambiguous", "unsupported"]
     plan_type: Literal["legacy", "analytics_operations", "education"] | None
+    clarification_target: Literal["period"] | None = None
     query_type: Literal["latest_reading", "period_readings", "statistics", "medication_list", "medication_schedule", "dose_occurrence_history", "upcoming_occurrences", "medication_reminder_status"] | None = None
     metric: Literal["blood_pressure", "blood_glucose"] | None = None
     start_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
@@ -546,16 +547,23 @@ class AssistantTurnPlan(StrictModel):
 
     @model_validator(mode="after")
     def validate_variant(self) -> "AssistantTurnPlan":
-        if self.plan_type != "education" and self.model_fields_set != {
+        required_fields = {
             "status", "plan_type", "query_type", "metric", "start_date", "end_date", "periods", "operations",
-        }:
+        }
+        if self.plan_type != "education" and self.model_fields_set not in (
+            required_fields, required_fields | {"clarification_target"},
+        ):
             raise ValueError("non-education turn plans require the complete plan envelope")
         if self.status != "planned":
             if self.plan_type is not None or any(value is not None for value in (
                 self.query_type, self.metric, self.start_date, self.end_date,
             )) or self.periods or self.operations:
                 raise ValueError("non-planned turn responses cannot contain plan details")
+            if self.clarification_target is not None and self.status != "ambiguous":
+                raise ValueError("only ambiguous plans can request clarification")
             return self
+        if self.clarification_target is not None:
+            raise ValueError("planned responses cannot request clarification")
         if self.plan_type == "education":
             if self.model_fields_set != {"status", "plan_type"}:
                 raise ValueError("education plan cannot contain retrieval details")
@@ -605,6 +613,8 @@ class AssistantTurnPlan(StrictModel):
         data = handler(self)
         if self.status == "planned" and self.plan_type == "education":
             return {"status": self.status, "plan_type": self.plan_type}
+        if self.clarification_target is None:
+            data.pop("clarification_target", None)
         return data
 
 

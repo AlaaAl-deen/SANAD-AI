@@ -5,6 +5,9 @@ from pydantic import ValidationError
 
 from app.assistant.planner import (
     AssistantPlanner,
+    approved_explicit_count_plan,
+    approved_explicit_health_status_plan,
+    approved_explicit_statistic_plan,
     approved_glucose_missing_days_current_month_plan,
     approved_blood_pressure_summary_last_seven_days_plan,
     approved_glucose_average_last_seven_days_plan,
@@ -136,6 +139,213 @@ def test_plan_turn_uses_deterministic_blood_pressure_aggregate_without_calling_p
     assert len(result.value.value.operations) == 1
     assert result.value.value.operations[0].operation == "aggregate"
     assert result.value.value.operations[0].metric == "blood_pressure"
+
+
+@pytest.mark.parametrize(("question", "metric", "operation", "start", "end"), [
+    ("ما أعلى قراءة سكر عندي خلال هذا الشهر؟", "blood_glucose", "extrema", "2026-11-01", "2026-11-30"),
+    ("ما أعلى قراءة سكر سجلتها عندي خلال آخر 7 أيام؟", "blood_glucose", "extrema", "2026-11-24", "2026-11-30"),
+    ("ما أعلى قيمة لسكر الدم خلال آخر سبعة أيام؟", "blood_glucose", "extrema", "2026-11-24", "2026-11-30"),
+    ("ما أدنى مستوى للجلوكوز خلال هذا الشهر؟", "blood_glucose", "extrema", "2026-11-01", "2026-11-30"),
+    ("ما متوسط السكر لدي خلال آخر 7 أيام؟", "blood_glucose", "aggregate", "2026-11-24", "2026-11-30"),
+    ("ما أعلى قراءة ضغط الدم عندي خلال آخر 7 أيام؟", "blood_pressure", "extrema", "2026-11-24", "2026-11-30"),
+    ("ما متوسط ضغط الدم لدي خلال هذا الشهر؟", "blood_pressure", "aggregate", "2026-11-01", "2026-11-30"),
+])
+def test_explicit_personal_metric_statistics_plan_without_generic_ambiguity(
+    question, metric, operation, start, end,
+):
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("explicit single-metric statistics should use the deterministic plan")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000",
+        "question": question,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    plan = result.value.value
+    assert plan.status == "planned" and plan.plan_type == "analytics_operations"
+    assert [(period.start_date, period.end_date) for period in plan.periods] == [(start, end)]
+    assert [(item.operation, item.metric) for item in plan.operations] == [(operation, metric)]
+
+
+def test_explicit_glucose_maximum_without_period_asks_only_for_period_without_provider():
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("the missing period should be identified deterministically")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000",
+        "question": "كم أعلى قيمة لسكر الدم؟",
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    plan = result.value.value
+    assert plan.status == "ambiguous" and plan.clarification_target == "period"
+    assert plan.plan_type is None and plan.periods == [] and plan.operations == []
+    assert plan.model_dump()["clarification_target"] == "period"
+
+
+@pytest.mark.parametrize(("question", "metric", "start", "end"), [
+    ("كم عدد قراءات سكر الدم التي سجلتها خلال شهر نوفمبر 2026؟", "blood_glucose", "2026-11-01", "2026-11-30"),
+    ("كم قراءة سكر سجلت خلال آخر 7 أيام؟", "blood_glucose", "2026-11-24", "2026-11-30"),
+    ("كم عدد قراءات ضغط الدم خلال شهر نوفمبر 2026؟", "blood_pressure", "2026-11-01", "2026-11-30"),
+    ("كم قراءة ضغط الدم لدي خلال آخر 7 أيام؟", "blood_pressure", "2026-11-24", "2026-11-30"),
+    ("كم عدد قراءات السكر عندي خلال شهر نوفمبر 2026؟", "blood_glucose", "2026-11-01", "2026-11-30"),
+    ("كم قراءة سكر الدم لدي خلال آخر 7 أيام؟", "blood_glucose", "2026-11-24", "2026-11-30"),
+])
+def test_explicit_count_questions_use_legacy_statistics_plan_without_provider(question, metric, start, end):
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("clear reading counts must be planned deterministically")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000",
+        "question": question,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+
+    plan = result.value.value
+    assert plan.status == "planned" and plan.plan_type == "legacy"
+    assert plan.query_type == "statistics" and plan.metric == metric
+    assert (plan.start_date, plan.end_date) == (start, end)
+    assert plan.periods == [] and plan.operations == []
+
+
+@pytest.mark.parametrize(("question", "metric", "start", "end"), [
+    ("هل كان السكر مرتفعًا الأسبوع الماضي؟", "blood_glucose", "2026-11-24", "2026-11-30"),
+    ("هل كان السكر منخفضًا الأسبوع الماضي؟", "blood_glucose", "2026-11-24", "2026-11-30"),
+    ("هل كان السكر طبيعيًا الأسبوع الماضي؟", "blood_glucose", "2026-11-24", "2026-11-30"),
+    ("هل كان ضغط الدم مرتفعًا الأسبوع الماضي؟", "blood_pressure", "2026-11-24", "2026-11-30"),
+    ("هل كان ضغط الدم منخفضًا الأسبوع الماضي؟", "blood_pressure", "2026-11-24", "2026-11-30"),
+    ("هل كان ضغط الدم طبيعيًا الأسبوع الماضي؟", "blood_pressure", "2026-11-24", "2026-11-30"),
+])
+def test_explicit_health_status_questions_use_v1_statistics_without_provider(question, metric, start, end):
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("explicit metric status questions must be planned deterministically")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000",
+        "question": question,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    plan = result.value.value
+    assert plan.status == "planned" and plan.plan_type == "legacy"
+    assert plan.query_type == "statistics" and plan.metric == metric
+    assert (plan.start_date, plan.end_date) == (start, end)
+    assert plan.operations == [] and plan.periods == []
+
+
+def test_explicit_health_status_without_period_clarifies_period_only_and_ambiguous_status_stays_ambiguous():
+    plan = approved_explicit_health_status_plan("هل كان السكر مرتفعًا؟", "2026-11-30")
+    assert plan is not None and plan.status == "ambiguous" and plan.clarification_target == "period"
+    assert plan.operations == [] and plan.periods == []
+
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("vague health status must be classified without provider data planning")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000",
+        "question": "هل تحسنت صحتي؟", "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    assert result.value.value.status == "ambiguous"
+    assert result.value.value.operations == [] and result.value.value.periods == []
+
+
+def test_named_month_glucose_maximum_remains_a_v2_extrema_plan():
+    plan = approved_explicit_statistic_plan(
+        "ما أعلى قراءة سكر عندي خلال شهر نوفمبر 2026؟", "2026-11-30",
+    )
+    assert plan is not None and plan.status == "planned" and plan.plan_type == "analytics_operations"
+    assert [(period.start_date, period.end_date) for period in plan.periods] == [("2026-11-01", "2026-11-30")]
+    assert [(operation.operation, operation.metric) for operation in plan.operations] == [
+        ("extrema", "blood_glucose"),
+    ]
+
+
+@pytest.mark.parametrize(("question", "metric", "operation"), [
+    ("ما أعلى قراءة سكر في شهر نوفمبر 2026؟", "blood_glucose", "extrema"),
+    ("ما أقل قراءة سكر خلال شهر نوفمبر 2026؟", "blood_glucose", "extrema"),
+    ("ما متوسط السكر في نوفمبر 2026؟", "blood_glucose", "aggregate"),
+    ("ما أعلى قراءة ضغط الدم في نوفمبر 2026؟", "blood_pressure", "extrema"),
+    ("ما أقل قراءة ضغط الدم خلال شهر نوفمبر 2026؟", "blood_pressure", "extrema"),
+    ("ما متوسط ضغط الدم في نوفمبر 2026؟", "blood_pressure", "aggregate"),
+])
+def test_named_month_with_year_routes_each_existing_analytics_operation(question, metric, operation):
+    plan = approved_explicit_statistic_plan(question, "2026-11-30")
+    assert plan is not None and plan.status == "planned" and plan.plan_type == "analytics_operations"
+    assert [(period.start_date, period.end_date) for period in plan.periods] == [
+        ("2026-11-01", "2026-11-30"),
+    ]
+    assert [(item.operation, item.metric) for item in plan.operations] == [(operation, metric)]
+
+
+@pytest.mark.parametrize(("question", "as_of", "expected"), [
+    ("ما أعلى قراءة سكر في شهر نوفمبر؟", "2026-11-30", ("2026-11-01", "2026-11-30")),
+    ("ما أعلى قراءة سكر في نوفمبر؟", "2026-11-12", ("2026-11-01", "2026-11-12")),
+    ("ما أعلى قراءة سكر في نوفمبر؟", "2026-03-15", ("2025-11-01", "2025-11-30")),
+    ("ما أعلى قراءة سكر في ابريل؟", "2026-11-30", ("2026-04-01", "2026-04-30")),
+    ("ما أعلى قراءة سكر في اغسطس؟", "2026-11-30", ("2026-08-01", "2026-08-31")),
+    ("ما أعلى قراءة سكر في اكتوبر؟", "2026-11-30", ("2026-10-01", "2026-10-31")),
+])
+def test_named_month_without_year_resolves_deterministically_from_as_of(question, as_of, expected):
+    plan = approved_explicit_statistic_plan(question, as_of)
+    assert plan is not None and plan.status == "planned"
+    assert [(period.start_date, period.end_date) for period in plan.periods] == [expected]
+
+
+@pytest.mark.parametrize(("question", "metric"), [
+    ("كم عدد قراءات السكر في نوفمبر 2026؟", "blood_glucose"),
+    ("كم عدد قراءات ضغط الدم في نوفمبر 2026؟", "blood_pressure"),
+])
+def test_named_month_count_uses_legacy_v1_statistics_for_both_metrics(question, metric):
+    plan = approved_explicit_count_plan(question, "2026-11-30")
+    assert plan is not None and plan.status == "planned" and plan.plan_type == "legacy"
+    assert plan.query_type == "statistics" and plan.metric == metric
+    assert (plan.start_date, plan.end_date) == ("2026-11-01", "2026-11-30")
+
+
+def test_count_fast_path_does_not_drop_a_separate_qualitative_status_request():
+    assert approved_explicit_count_plan(
+        "كم عدد قراءات السكر وهل كان مرتفعًا الأسبوع الماضي؟", "2026-11-30",
+    ) is None
+
+
+@pytest.mark.parametrize("question", [
+    "كم عدد قراءات السكر؟",
+    "كم عدد قراءات السكر خلال شهر نوفمبر 2027؟",
+    "كم عدد قراءات السكر خلال شهر نوفمبر 0000؟",
+    "كم عدد قراءات السكر خلال شهر 13 2026؟",
+    "كم عدد قراءات السكر خلال شهر نوفمبر 20x6؟",
+])
+def test_explicit_count_without_resolvable_nonfuture_period_clarifies_only_period(question):
+    plan = approved_explicit_count_plan(question, "2026-11-30")
+    assert plan is not None and plan.status == "ambiguous"
+    assert plan.clarification_target == "period"
+    assert plan.plan_type is None and plan.periods == [] and plan.operations == []
+
+
+@pytest.mark.parametrize("question", [
+    "كم عدد قراءات السكر خلال آخر 7 أيام؟ وما أعلى قراءة؟",
+    "كم عدد قراءات ضغط الدم خلال هذا الشهر؟ وما متوسطه؟",
+])
+def test_count_fast_path_rejects_compound_analytics_intent(question):
+    assert approved_explicit_count_plan(question, "2026-11-30") is None
 
 
 def test_current_month_glucose_missing_days_plan_has_one_v2_operation_and_one_period():
@@ -468,6 +678,50 @@ def test_clear_general_health_questions_use_strict_education_plan_without_provid
     assert plan.query_type is plan.metric is plan.start_date is plan.end_date is None
     assert plan.periods == [] and plan.operations == []
     assert plan.model_dump() == {"status": "planned", "plan_type": "education"}
+
+
+@pytest.mark.parametrize("question", [
+    "هل تحسنت صحتي؟",
+    "كيف حالتي الصحية؟",
+    "هل وضعي أفضل من السابق؟",
+    "هل صحتي جيدة؟",
+    "هل وضعي الصحي أفضل؟",
+    "هل أصبحت بصحة أفضل؟",
+    "هل هناك تحسن في حالتي الصحية؟",
+    "هل تحسنت؟",
+    "هل أصبحت أفضل؟",
+    "هل وضعي الآن أفضل من السابق؟",
+    "هل هناك فرق عن الفترة الماضية؟",
+    "هل النتائج أفضل؟",
+    "هل حالتي مستقرة؟",
+    "هل هناك تحسن مقارنة بالسابق؟",
+    "هل وضعي أفضل من الشهر الماضي؟",
+    "هل النتائج تغيرت؟",
+    "هل تحسنت القراءات؟",
+    "هل أنا أفضل الآن؟",
+    "هل أنا طبيعي؟",
+    "هل وضعي خطير؟",
+    "هل عندي مشكلة صحية؟",
+    "هل أحتاج إلى القلق؟",
+    "هل حالتي تستدعي الاهتمام؟",
+])
+def test_broad_health_status_and_unscoped_comparison_questions_are_ambiguous_without_provider(question):
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("supported ambiguous wording must not invoke planner generation")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000",
+        "question": question,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    plan = result.value.value
+    assert plan.status == "ambiguous" and plan.plan_type is None
+    assert plan.query_type is plan.metric is plan.start_date is plan.end_date is None
+    assert plan.periods == [] and plan.operations == []
 
 
 @pytest.mark.parametrize("question", [

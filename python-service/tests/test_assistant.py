@@ -42,6 +42,11 @@ def fact(fact_id="f_00000001"):
     }
 
 
+def non_analytics_finding_fact(fact_id="f_00000001"):
+    return {"fact_id": fact_id, "fact_type": "finding",
+        "value": {"kind": "finding", "code": "no_medications"}}
+
+
 def glucose_average_assistant_request(
     status="completed", *, requested_end_utc="2026-11-30T21:00:00Z",
     effective_end_utc="2026-11-30T09:30:00Z", mean="5.20", unit="mmol/L",
@@ -117,6 +122,67 @@ def glucose_weekly_comparison_request(
         context["follow_up_reference"] = follow_up_reference
     return validate_request(payload("conversation", intent="direct_query", scope="blood_glucose",
         question=question, context=context, facts=[operation_fact]))
+
+
+def generic_comparison_request(
+    metric="blood_glucose", status="insufficient_data", *, baseline_count=3, comparison_count=3,
+    baseline_means=None, comparison_means=None, change_status="insufficient_data",
+):
+    if baseline_means is None:
+        baseline_means = ({"glucose": "4.80"} if metric == "blood_glucose" else
+                          {"systolic": "120.00", "diastolic": "80.00", "pulse": None})
+    if comparison_means is None:
+        comparison_means = ({"glucose": "5.20"} if metric == "blood_glucose" else
+                            {"systolic": "121.00", "diastolic": "81.00", "pulse": None})
+    periods = [
+        {"period_id": "baseline", "start_date": "2026-11-14", "end_date": "2026-11-18"},
+        {"period_id": "comparison", "start_date": "2026-11-21", "end_date": "2026-11-25"},
+    ]
+
+    def aggregate(period_id, count, means):
+        if metric == "blood_glucose":
+            return {"period_id": period_id, "metric": metric, "reading_count": count, "unit": "mmol/L",
+                "glucose": {"reading_count": count, "mean": means.get("glucose") if count else None}, "blood_pressure": None}
+        components = {}
+        for key in ("systolic", "diastolic", "pulse"):
+            mean = means.get(key) if count else None
+            components[key] = {"reading_count": count if mean is not None else 0, "mean": mean}
+        return {"period_id": period_id, "metric": metric, "reading_count": count, "unit": "mmHg",
+            "glucose": None, "blood_pressure": {"reading_count": count, "unit": "mmHg", **components}}
+
+    if status == "no_data":
+        changes = {key: None for key in (
+            "blood_glucose_change", "systolic_change", "diastolic_change", "pulse_change",
+        )}
+    elif metric == "blood_glucose":
+        changes = {"blood_glucose_change": {"status": change_status, "difference": None,
+            "absolute_difference": None, "percentage_difference": None, "direction": None},
+            "systolic_change": None, "diastolic_change": None, "pulse_change": None}
+    else:
+        change = {"status": change_status, "difference": None, "absolute_difference": None,
+            "percentage_difference": None, "direction": None}
+        changes = {"blood_glucose_change": None, "systolic_change": change,
+            "diastolic_change": change, "pulse_change": change}
+
+    comparison_fact = {"fact_id": "f_1234abcd", "fact_type": "analytics_operation", "value": {
+        "kind": "analytics_operation", "operation_id": "compare_periods", "operation": "comparison",
+        "metric": metric, "status": status, "periods": periods,
+        "data": {"kind": "comparison", "metric": metric,
+            "baseline": aggregate("baseline", baseline_count, baseline_means),
+            "comparison": aggregate("comparison", comparison_count, comparison_means), **changes},
+        "error_code": None,
+    }}
+    success_fact = {"fact_id": "f_2345abcd", "fact_type": "analytics_operation", "value": {
+        "kind": "analytics_operation", "operation_id": "current_aggregate", "operation": "aggregate",
+        "metric": metric, "status": "completed", "periods": [periods[1]],
+        "data": {"kind": "aggregate", "metric": metric, "period_id": "comparison",
+            **aggregate("comparison", comparison_count, comparison_means)},
+        "error_code": None,
+    }}
+    return validate_request(payload("conversation", intent="direct_query", scope=metric,
+        question="اعرض ملخص هذه النتائج.",
+        context={"period": "custom", "timezone": "Asia/Aden", "as_of": "2026-11-25"},
+        facts=[comparison_fact, success_fact]))
 
 
 def glucose_compound_request(*, statuses=None, question="أريد معرفة متوسط مستوى السكر لدي، وأعلى قراءة، والأيام التي لم أسجل فيها قراءات خلال آخر سبعة أيام."):
@@ -203,6 +269,87 @@ def glucose_missing_month_request(*, status="partial", full_days=None, partial_d
     return validate_request(payload("conversation", intent="direct_query", scope="blood_glucose",
         question="ما الأيام التي لم أسجل فيها قراءات السكر خلال هذا الشهر؟",
         context={"period": "custom", "timezone": "Asia/Aden", "as_of": "2026-11-30"}, facts=[operation_fact]))
+
+
+def generic_analytics_operation_request(operation, *, metric="blood_glucose", status="completed", data=None):
+    periods = [
+        {"period_id": "p1", "start_date": "2026-11-20", "end_date": "2026-11-25"},
+        {"period_id": "p2", "start_date": "2026-11-26", "end_date": "2026-11-30"},
+    ]
+    unit = "mmol/L" if metric == "blood_glucose" else "mmHg"
+    glucose_stats = {"reading_count": 3, "mean": "5.20", "minimum": "4.80", "maximum": "5.60"}
+    pressure_stats = {
+        "reading_count": 3, "unit": "mmHg",
+        "systolic": {"reading_count": 3, "mean": "121.00", "minimum": 110, "maximum": 130},
+        "diastolic": {"reading_count": 3, "mean": "81.00", "minimum": 70, "maximum": 90},
+        "pulse": {"reading_count": 3, "mean": "72.00", "minimum": 65, "maximum": 80},
+    }
+    if data is None:
+        if operation == "aggregate":
+            data = {"kind": "aggregate", "metric": metric, "period_id": "p1", "reading_count": 3,
+                "unit": unit, "glucose": glucose_stats if metric == "blood_glucose" else None,
+                "blood_pressure": None if metric == "blood_glucose" else pressure_stats}
+        elif operation == "extrema":
+            data = {"kind": "extrema", "metric": metric, "period_id": "p1", "source_reading_count": 3,
+                "glucose_minimum": {"value": "4.80", "measured_at": "2026-11-22T08:00:00Z", "source_ref": "opaque_min_ref"} if metric == "blood_glucose" else None,
+                "glucose_maximum": {"value": "5.60", "measured_at": "2026-11-24T08:00:00Z", "source_ref": "opaque_max_ref"} if metric == "blood_glucose" else None,
+                "blood_pressure": None if metric == "blood_glucose" else {
+                    "systolic_minimum": {"value": 110, "measured_at": "2026-11-22T08:00:00Z", "source_ref": "opaque_sys_min"},
+                    "systolic_maximum": {"value": 130, "measured_at": "2026-11-24T08:00:00Z", "source_ref": "opaque_sys_max"},
+                    "diastolic_minimum": {"value": 70, "measured_at": "2026-11-22T08:00:00Z", "source_ref": "opaque_dia_min"},
+                    "diastolic_maximum": {"value": 90, "measured_at": "2026-11-24T08:00:00Z", "source_ref": "opaque_dia_max"},
+                    "pulse_minimum": None, "pulse_maximum": None,
+                }}
+        elif operation == "daily_series":
+            data = {"kind": "daily_series", "metric": metric, "period_id": "p1",
+                "glucose_days": [{"date": "2026-11-22", "reading_count": 2, "mean": "5.10", "coverage": "complete_day"}],
+                "blood_pressure_days": None}
+        elif operation == "missing_days":
+            data = {"kind": "missing_days", "metric": metric, "period_id": "p1",
+                "fully_missing_days": ["2026-11-23"], "partial_coverage_days": ["2026-11-25"]}
+        elif operation == "comparison":
+            base = {"period_id": "p1", "metric": metric, "reading_count": 3, "unit": unit,
+                "glucose": glucose_stats if metric == "blood_glucose" else None,
+                "blood_pressure": None if metric == "blood_glucose" else pressure_stats}
+            current = {**base, "period_id": "p2", "glucose": {**glucose_stats, "mean": "5.60"} if metric == "blood_glucose" else None,
+                "blood_pressure": None if metric == "blood_glucose" else {
+                    **pressure_stats, "systolic": {**pressure_stats["systolic"], "mean": "125.00"},
+                }}
+            change = {"status": "completed", "difference": "0.40", "absolute_difference": "0.40",
+                "percentage_difference": None, "direction": "higher"}
+            data = {"kind": "comparison", "metric": metric, "baseline": base, "comparison": current,
+                "blood_glucose_change": change if metric == "blood_glucose" else None,
+                "systolic_change": change if metric == "blood_pressure" else None,
+                "diastolic_change": change if metric == "blood_pressure" else None,
+                "pulse_change": change if metric == "blood_pressure" else None}
+        else:
+            raise AssertionError(operation)
+    used_periods = periods if operation == "comparison" else [periods[0]]
+    if status in {"failed", "unsupported"}:
+        data = None
+    operation_fact = {"fact_id": "f_5678abcd", "fact_type": "analytics_operation", "value": {
+        "kind": "analytics_operation", "operation_id": "generic_operation", "operation": operation,
+        "metric": metric, "status": status, "periods": used_periods, "data": data,
+        "error_code": "calculation_failed" if status == "failed" else "unsupported_operation" if status == "unsupported" else None,
+    }}
+    return validate_request(payload("conversation", intent="direct_query", scope=metric,
+        question="اعرض نتيجة التحليل.", context={"period": "custom", "timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        facts=[operation_fact]))
+
+
+def legacy_summary_request(facts, *, start_date="2026-11-20", end_date="2026-11-25"):
+    return validate_request(payload("summary", context={"period": "custom", "timezone": "Asia/Aden",
+        "as_of": "2026-11-30", "start_date": start_date, "end_date": end_date}, facts=facts))
+
+
+def qualitative_status_request(question, metric, count, statistics=()):
+    count_metric = "glucose_reading_count" if metric == "blood_glucose" else "bp_reading_count"
+    facts = [{"fact_id": "f_01020304", "fact_type": "reading_count",
+        "value": {"kind": "count", "metric": count_metric, "value": count}}]
+    facts.extend(statistics)
+    return validate_request(payload("conversation", intent="direct_query", scope=metric, question=question,
+        context={"period": "custom", "timezone": "Asia/Aden", "as_of": "2026-11-30",
+            "start_date": "2026-11-24", "end_date": "2026-11-30"}, facts=facts))
 
 
 def payload(request_type="summary", **updates):
@@ -337,15 +484,30 @@ def test_current_month_missing_days_response_lists_only_ai03_full_days_and_separ
     assert "2026-11-01" not in response.explanation
 
 
-def test_current_month_missing_days_empty_reading_month_uses_authoritative_full_days_but_not_today():
-    full_days = [f"2026-11-{day:02d}" for day in range(1, 30)]
-    request = glucose_missing_month_request(full_days=full_days, partial_days=["2026-11-30"])
+def test_current_month_missing_days_empty_reading_month_discloses_no_data_and_incomplete_today():
+    request = glucose_missing_month_request(status="no_data", full_days=[], partial_days=["2026-11-30"])
     response = AssistantService(None, enabled=True)._glucose_missing_days_current_month_response(request)
     assert response.status is AssistantStatus.COMPLETED
-    assert all(day in response.explanation for day in full_days)
-    assert "2026-11-30" in response.explanation
-    assert "أيام عدم تسجيل قراءات السكر المكتملة" in response.explanation
-    assert "2026-11-30: لا تتوفر" not in response.explanation
+    assert "لا توجد قراءات سكر مسجلة خلال شهر نوفمبر 2026 حتى الآن" in response.explanation
+    assert "لا تتوفر بيانات لتحديد أيام عدم التسجيل المكتملة" in response.explanation
+    assert "اليوم الحالي لم ينتهِ بعد" in response.explanation
+    assert "لا توجد أيام مكتملة بلا قراءات" not in response.explanation
+
+
+def test_empty_current_month_at_local_midnight_still_marks_today_incomplete_without_missing_dates():
+    request = glucose_missing_month_request(status="no_data", full_days=[], partial_days=[])
+    facts = [item.model_copy(deep=True) for item in request.facts]
+    facts[0].value.periods[0]["end_date"] = "2026-11-15"
+    facts[0].value.periods[0]["end_utc"] = "2026-11-15T21:00:00Z"
+    facts[0].value.periods[0]["effective_end_utc"] = "2026-11-14T21:00:00Z"
+    request = request.model_copy(update={"facts": facts,
+        "context": request.context.model_copy(update={"as_of": "2026-11-15"})})
+    response = AssistantService(None, enabled=True)._glucose_missing_days_current_month_response(request)
+    assert response.status is AssistantStatus.COMPLETED
+    assert "لا توجد قراءات سكر مسجلة" in response.explanation
+    assert "لا تتوفر بيانات لتحديد أيام عدم التسجيل المكتملة" in response.explanation
+    assert "اليوم الحالي لم ينتهِ بعد" in response.explanation
+    assert "أيام مكتملة بلا قراءات" not in response.explanation
 
 
 def test_current_month_missing_days_with_readings_and_no_missing_days_does_not_invent_dates():
@@ -357,12 +519,12 @@ def test_current_month_missing_days_with_readings_and_no_missing_days_does_not_i
     assert "التغطية الجزئية: 2026-11-30" in response.explanation
 
 
-@pytest.mark.parametrize("status,phrase", [
-    ("no_data", "لا تتوفر بيانات لتحديد"),
-    ("insufficient_data", "لا تتوفر بيانات كافية لتحديد"),
+@pytest.mark.parametrize("status,phrase,partial_days", [
+    ("no_data", "لا تتوفر بيانات لتحديد", ["2026-11-30"]),
+    ("insufficient_data", "لا تتوفر بيانات كافية لتحديد", []),
 ])
-def test_current_month_missing_days_no_data_statuses_are_not_invented(status, phrase):
-    request = glucose_missing_month_request(status=status, full_days=[], partial_days=[])
+def test_current_month_missing_days_no_data_statuses_are_not_invented(status, phrase, partial_days):
+    request = glucose_missing_month_request(status=status, full_days=[], partial_days=partial_days)
     response = AssistantService(None, enabled=True)._glucose_missing_days_current_month_response(request)
     assert response.status is AssistantStatus.COMPLETED
     assert phrase in response.explanation
@@ -426,16 +588,19 @@ def test_compound_glucose_extrema_insufficient_data_and_no_missing_days_are_expl
 
 
 def test_compound_glucose_no_data_is_reported_without_inventing_values_or_failure():
-    request = glucose_compound_request(statuses={"aggregate": "no_data", "extrema": "no_data", "missing_days": "partial"})
+    request = glucose_compound_request(statuses={"aggregate": "no_data", "extrema": "no_data", "missing_days": "no_data"})
     facts = [fact.model_copy(deep=True) for fact in request.facts]
     missing = facts[2].value.data
-    missing["fully_missing_days"] = [f"2026-11-{day}" for day in range(24, 30)]
+    missing["fully_missing_days"] = []
+    missing["partial_coverage_days"] = ["2026-11-30"]
     request = request.model_copy(update={"facts": facts})
     response = AssistantService(None, enabled=True)._glucose_compound_response(request)
     assert response.status is AssistantStatus.COMPLETED
     assert "لا توجد قراءات مسجلة لحساب متوسط السكر" in response.explanation
     assert "لا توجد قراءات مسجلة لتحديد أعلى قراءة" in response.explanation
-    assert "أيام عدم التسجيل الكاملة: 2026-11-24، 2026-11-25، 2026-11-26، 2026-11-27، 2026-11-28، 2026-11-29" in response.explanation
+    assert "لا توجد قراءات سكر مسجلة خلال هذه الفترة" in response.explanation
+    assert "لا تتوفر بيانات لتحديد أيام عدم التسجيل المكتملة" in response.explanation
+    assert "اليوم الحالي لم ينتهِ بعد" in response.explanation
     assert "5.20" not in response.explanation and "5.60" not in response.explanation
 
 
@@ -481,6 +646,650 @@ def test_compound_question_routes_to_deterministic_response_without_model_call()
     response = run_immediate(AssistantService(provider, enabled=True).respond(request))
     assert response.status is AssistantStatus.COMPLETED
     assert "5.20 mmol/L" in response.explanation and "5.60 mmol/L" in response.explanation
+    assert provider.requests == []
+
+
+@pytest.mark.parametrize("statuses", [
+    {"aggregate": "completed", "extrema": "completed", "missing_days": "completed"},
+    {"aggregate": "partial", "extrema": "partial", "missing_days": "failed"},
+    {"aggregate": "failed", "extrema": "partial", "missing_days": "unsupported"},
+    {"aggregate": "partial", "extrema": "no_data", "missing_days": "failed"},
+])
+def test_generic_compound_analytics_uses_deterministic_response_for_every_operation(statuses):
+    request = glucose_compound_request(statuses=statuses, question="حلل هذه النتائج المتاحة.")
+    provider = ImmediateProvider()
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+    assert response.status is AssistantStatus.COMPLETED
+    assert response.referenced_fact_ids == [item.fact_id for item in request.facts]
+    if any(status in {"failed", "unsupported"} for status in statuses.values()):
+        assert "تعذر تنفيذ" in response.explanation
+    assert len(response.explanation.split("؛ ")) == 3
+    assert provider.requests == []
+
+
+def test_generic_compound_analytics_all_failures_returns_safe_error():
+    request = glucose_compound_request(
+        statuses={"aggregate": "failed", "extrema": "unsupported", "missing_days": "failed"},
+        question="حلل هذه النتائج المتاحة.",
+    )
+    provider = ImmediateProvider()
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+    assert response.status is AssistantStatus.ERROR
+    assert response.error_category is AssistantErrorCategory.UNAVAILABLE
+    assert provider.requests == []
+
+
+def test_generic_compound_response_cannot_omit_or_change_validated_results():
+    request = glucose_compound_request(question="حلل هذه النتائج المتاحة.")
+    provider = ImmediateProvider()
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+    assert response.status is AssistantStatus.COMPLETED
+    assert "متوسط سكر الدم 5.20 mmol/L" in response.explanation
+    assert "أعلى قراءة 5.60" in response.explanation
+    assert "2026-11-27" in response.explanation
+    assert "99.99" not in response.explanation
+    assert response.referenced_fact_ids == [item.fact_id for item in request.facts]
+    assert provider.requests == []
+
+
+def test_single_glucose_analytics_operation_uses_validated_value_without_provider():
+    provider = FakeProvider(content={"explanation": "المتوسط 135.00 mg/dL في 2026-12-01 مع تحسن 20%", "referenced_fact_ids": ["f_5678abcd"]})
+    request = generic_analytics_operation_request("aggregate")
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert isinstance(request, ConversationRequest)
+    assert response.status is AssistantStatus.COMPLETED
+    assert "5.20 mmol/L" in response.explanation
+    assert "135.00" not in response.explanation and "mg/dL" not in response.explanation
+    assert "2026-12-01" not in response.explanation and "20%" not in response.explanation
+    assert provider.requests == []
+
+
+def test_generic_partial_aggregate_discloses_validated_local_cutoff_through_respond():
+    provider = ImmediateProvider()
+    request = generic_analytics_operation_request("aggregate", status="partial")
+    request.facts[0].value.periods[0].update({
+        "start_utc": "2026-11-20T00:00:00Z",
+        "end_utc": "2026-11-25T21:00:00Z",
+        "effective_end_utc": "2026-11-25T08:00:00Z",
+    })
+
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.COMPLETED
+    assert "متوسط سكر الدم 5.20 mmol/L" in response.explanation
+    assert "من 2026-11-20 إلى 2026-11-25" in response.explanation
+    assert "تنتهي التغطية الفعلية عند 2026-11-25 11:00:00 بتوقيت Asia/Aden" in response.explanation
+    assert provider.requests == []
+
+
+def test_generic_partial_multi_operation_results_disclose_each_operation_cutoff():
+    provider = ImmediateProvider()
+    request = generic_comparison_request(status="partial")
+    comparison = request.facts[0].value
+    comparison.periods[0].update({
+        "start_utc": "2026-11-13T21:00:00Z",
+        "end_utc": "2026-11-18T21:00:00Z",
+        "effective_end_utc": "2026-11-18T21:00:00Z",
+    })
+    comparison.periods[1].update({
+        "start_utc": "2026-11-20T21:00:00Z",
+        "end_utc": "2026-11-25T21:00:00Z",
+        "effective_end_utc": "2026-11-25T08:15:00Z",
+    })
+    aggregate = request.facts[1].value
+    aggregate.status = "partial"
+    aggregate.periods[0].update({
+        "start_utc": "2026-11-20T21:00:00Z",
+        "end_utc": "2026-11-25T21:00:00Z",
+        "effective_end_utc": "2026-11-25T10:15:00Z",
+    })
+
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.COMPLETED
+    assert "من 2026-11-21 إلى 2026-11-25 (تنتهي التغطية الفعلية عند 2026-11-25 11:15:00 بتوقيت Asia/Aden)" in response.explanation
+    assert "من 2026-11-21 إلى 2026-11-25 (تنتهي التغطية الفعلية عند 2026-11-25 13:15:00 بتوقيت Asia/Aden)" in response.explanation
+    comparison_text, aggregate_text = response.explanation.split("؛ الملخص:", 1)
+    assert "13:15:00" not in comparison_text and "11:15:00" not in aggregate_text
+    assert provider.requests == []
+
+
+def test_generic_partial_daily_series_includes_effective_period_cutoff():
+    provider = ImmediateProvider()
+    request = generic_analytics_operation_request("daily_series", status="partial")
+    request.facts[0].value.periods[0].update({
+        "start_utc": "2026-11-20T00:00:00Z",
+        "end_utc": "2026-11-25T21:00:00Z",
+        "effective_end_utc": "2026-11-25T08:00:00Z",
+    })
+
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.COMPLETED
+    assert "2026-11-22: 5.10 mmol/L" in response.explanation
+    assert "للفترة من 2026-11-20 إلى 2026-11-25" in response.explanation
+    assert "تنتهي التغطية الفعلية عند 2026-11-25 11:00:00 بتوقيت Asia/Aden" in response.explanation
+    assert provider.requests == []
+
+
+def test_generic_completed_operation_does_not_add_effective_cutoff():
+    provider = ImmediateProvider()
+    request = generic_analytics_operation_request("aggregate")
+
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.COMPLETED
+    assert "5.20 mmol/L" in response.explanation
+    assert "نتيجة جزئية" not in response.explanation
+    assert "التغطية الفعلية عند" not in response.explanation
+    assert provider.requests == []
+
+
+@pytest.mark.parametrize("cutoff_case", ["missing", "malformed", "after_requested_end", "at_period_start"])
+def test_generic_partial_operation_with_unreliable_cutoff_fails_closed(cutoff_case):
+    provider = ImmediateProvider()
+    request = generic_analytics_operation_request("aggregate", status="partial")
+    period = request.facts[0].value.periods[0]
+    period.update({"start_utc": "2026-11-20T00:00:00Z", "end_utc": "2026-11-25T21:00:00Z"})
+    if cutoff_case == "missing":
+        period.pop("effective_end_utc", None)
+    elif cutoff_case == "malformed":
+        period["effective_end_utc"] = "not-a-timestamp"
+    elif cutoff_case == "after_requested_end":
+        period["effective_end_utc"] = "2026-11-25T22:00:00Z"
+    else:
+        period["effective_end_utc"] = "2026-11-20T00:00:00Z"
+
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.ERROR
+    assert response.error_category is AssistantErrorCategory.INVALID_OUTPUT
+    assert response.explanation is None
+    assert provider.requests == []
+
+
+def test_single_blood_pressure_operation_preserves_component_values():
+    provider = FakeProvider(content={"explanation": "الانقباضي 80 والانبساطي 130", "referenced_fact_ids": ["f_5678abcd"]})
+    request = generic_analytics_operation_request("aggregate", metric="blood_pressure")
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert "الانقباضي 121.00" in response.explanation
+    assert "الانبساطي 81.00" in response.explanation
+    assert "النبض 72.00 bpm" in response.explanation
+    assert "80" not in response.explanation and "130" not in response.explanation
+    assert provider.requests == []
+
+
+def test_single_extrema_operation_renders_validated_values():
+    provider = FakeProvider(content={"explanation": "الأعلى 99.99 والأدنى 0.01", "referenced_fact_ids": ["f_5678abcd"]})
+    request = generic_analytics_operation_request("extrema")
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert "أعلى قراءة 5.60" in response.explanation and "أدناها 4.80" in response.explanation
+    assert "99.99" not in response.explanation and "0.01" not in response.explanation
+    assert provider.requests == []
+
+
+def test_single_daily_series_operation_renders_validated_days():
+    provider = FakeProvider(content={"explanation": "في 2026-11-29 كانت 99.99", "referenced_fact_ids": ["f_5678abcd"]})
+    request = generic_analytics_operation_request("daily_series")
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert "2026-11-22: 5.10 mmol/L" in response.explanation
+    assert "2026-11-29" not in response.explanation and "99.99" not in response.explanation
+    assert provider.requests == []
+
+
+def test_single_missing_days_operation_preserves_coverage():
+    provider = FakeProvider(content={"explanation": "كل الأيام مكتملة", "referenced_fact_ids": ["f_5678abcd"]})
+    request = generic_analytics_operation_request("missing_days")
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert "2026-11-23" in response.explanation and "2026-11-25" in response.explanation
+    assert "التغطية الجزئية" in response.explanation
+    assert provider.requests == []
+
+
+def test_generic_missing_days_no_data_discloses_empty_period_and_incomplete_current_day():
+    data = {"kind": "missing_days", "metric": "blood_glucose", "period_id": "p1",
+        "fully_missing_days": [], "partial_coverage_days": ["2026-11-25"]}
+    request = generic_analytics_operation_request("missing_days", status="no_data", data=data)
+    request = request.model_copy(update={"context": request.context.model_copy(update={"as_of": "2026-11-25"})})
+    response = run_immediate(AssistantService(None, enabled=True).respond(request))
+    assert response.status is AssistantStatus.COMPLETED
+    assert "لا توجد قراءات مسجلة" in response.explanation
+    assert "لا تتوفر بيانات لتحديد أيام عدم التسجيل المكتملة" in response.explanation
+    assert "اليوم الحالي لم ينتهِ بعد" in response.explanation
+    assert "2026-11-23" not in response.explanation
+
+
+@pytest.mark.parametrize("operation", ["aggregate", "extrema"])
+def test_no_data_glucose_aggregate_and_extrema_are_rendered_as_no_readings(operation):
+    if operation == "aggregate":
+        data = {"kind": "aggregate", "metric": "blood_glucose", "period_id": "p1", "reading_count": 0,
+            "unit": "mmol/L", "glucose": {"reading_count": 0, "mean": None, "minimum": None, "maximum": None},
+            "blood_pressure": None}
+    else:
+        data = {"kind": "extrema", "metric": "blood_glucose", "period_id": "p1", "source_reading_count": 0,
+            "glucose_minimum": None, "glucose_maximum": None, "blood_pressure": None}
+    request = generic_analytics_operation_request(operation, status="no_data", data=data)
+    provider = FakeProvider(content={"explanation": "اختلاق", "referenced_fact_ids": ["f_5678abcd"]})
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+    assert response.status is AssistantStatus.COMPLETED
+    assert "لا توجد بيانات مسجلة" in response.explanation
+    assert provider.requests == []
+
+
+def test_single_comparison_operation_preserves_validated_periods_and_changes():
+    provider = FakeProvider(content={"explanation": "تحسن السكر 12% في ديسمبر", "referenced_fact_ids": ["f_5678abcd"]})
+    request = generic_analytics_operation_request("comparison")
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert "2026-11-20" in response.explanation and "2026-11-30" in response.explanation
+    assert "5.20 mmol/L" in response.explanation and "5.60 mmol/L" in response.explanation
+    assert "الفرق أعلى بمقدار 0.40 mmol/L" in response.explanation
+    assert "12%" not in response.explanation and "تحسن" not in response.explanation
+    assert provider.requests == []
+
+
+@pytest.mark.parametrize("status", ["failed", "unsupported"])
+def test_failed_analytics_operation_never_renders_success_claim(status):
+    provider = FakeProvider(content={"explanation": "اكتمل التحليل ومتوسطك 5.20", "referenced_fact_ids": ["f_5678abcd"]})
+    request = generic_analytics_operation_request("aggregate", status=status)
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.ERROR
+    assert response.error_category is AssistantErrorCategory.UNAVAILABLE
+    assert response.explanation is None
+    assert provider.requests == []
+
+
+def test_no_data_analytics_operation_never_renders_zero_measurement():
+    data = {"kind": "aggregate", "metric": "blood_glucose", "period_id": "p1", "reading_count": 0,
+        "unit": "mmol/L", "glucose": {"reading_count": 0, "mean": None, "minimum": None, "maximum": None},
+        "blood_pressure": None}
+    provider = FakeProvider(content={"explanation": "المتوسط صفر", "referenced_fact_ids": ["f_5678abcd"]})
+    request = generic_analytics_operation_request("aggregate", status="no_data", data=data)
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert "لا توجد بيانات مسجلة" in response.explanation
+    assert "0.00" not in response.explanation and "المتوسط صفر" not in response.explanation
+    assert provider.requests == []
+
+
+def test_insufficient_data_analytics_operation_preserves_status():
+    request = generic_comparison_request(status="insufficient_data")
+    provider = FakeProvider(content={"explanation": "التحليل مكتمل والفرق 0.40", "referenced_fact_ids": ["f_1234abcd"]})
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert "لا تكفي البيانات لتحديد فرق أو اتجاه موثوق" in response.explanation
+    assert "الفرق أعلى" not in response.explanation and "0.40" not in response.explanation
+    assert provider.requests == []
+
+
+def test_legacy_summary_renders_statistics_from_facts_without_provider():
+    count = {"fact_id": "f_01020304", "fact_type": "reading_count",
+        "value": {"kind": "count", "metric": "glucose_reading_count", "value": 3}}
+    statistic = {"fact_id": "f_05060708", "fact_type": "statistic", "unit": "mmol/L",
+        "value": {"kind": "statistic", "metric": "blood_glucose", "status": "complete", "reading_count": 3,
+            "mean": "5.20", "minimum": "4.80", "maximum": "5.60"}}
+    request = legacy_summary_request([count, statistic])
+    provider = FakeProvider(content={"explanation": "المتوسط 99.99 mg/dL في 2026-12-01", "referenced_fact_ids": ["f_01020304"]})
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert isinstance(request, SummaryRequest)
+    assert "عدد قراءات سكر الدم المسجلة: 3" in response.explanation
+    assert "المتوسط 5.20" in response.explanation and "الأدنى 4.80" in response.explanation and "الأعلى 5.60" in response.explanation
+    assert "من 2026-11-20 إلى 2026-11-25" in response.explanation
+    assert "99.99" not in response.explanation and "mg/dL" not in response.explanation and "2026-12-01" not in response.explanation
+    assert provider.requests == []
+
+
+def test_legacy_statistics_empty_glucose_period_returns_explicit_no_readings_without_metric_clarification():
+    count = {"fact_id": "f_01020304", "fact_type": "reading_count",
+        "value": {"kind": "count", "metric": "glucose_reading_count", "value": 0}}
+    request = legacy_summary_request([count], start_date="2026-11-24", end_date="2026-11-30")
+    response = run_immediate(AssistantService(None, enabled=True).respond(request))
+    assert response.status is AssistantStatus.COMPLETED
+    assert "لا توجد قراءات سكر الدم مسجلة" in response.explanation
+    assert "من 2026-11-24 إلى 2026-11-30" in response.explanation
+    assert "ما الجانب الصحي" not in response.explanation
+
+
+def test_legacy_statistics_single_glucose_reading_count_remains_valid():
+    count = {"fact_id": "f_01020304", "fact_type": "reading_count",
+        "value": {"kind": "count", "metric": "glucose_reading_count", "value": 1}}
+    request = legacy_summary_request([count], start_date="2026-11-24", end_date="2026-11-30")
+    response = run_immediate(AssistantService(None, enabled=True).respond(request))
+    assert response.status is AssistantStatus.COMPLETED
+    assert "عدد قراءات سكر الدم المسجلة: 1" in response.explanation
+    assert "لا توجد قراءات" not in response.explanation
+
+
+def test_legacy_blood_pressure_statistics_with_readings_remain_available():
+    facts = [
+        {"fact_id": "f_01020304", "fact_type": "reading_count",
+         "value": {"kind": "count", "metric": "bp_reading_count", "value": 2}},
+        {"fact_id": "f_05060708", "fact_type": "statistic", "unit": "mmHg",
+         "value": {"kind": "statistic", "metric": "systolic", "status": "complete", "reading_count": 2,
+             "mean": "120.00", "minimum": "110.00", "maximum": "130.00"}},
+    ]
+    request = legacy_summary_request(facts, start_date="2026-11-24", end_date="2026-11-30")
+    response = run_immediate(AssistantService(None, enabled=True).respond(request))
+    assert response.status is AssistantStatus.COMPLETED
+    assert "عدد قراءات ضغط الدم المسجلة: 2" in response.explanation
+    assert "المتوسط 120.00" in response.explanation
+
+
+@pytest.mark.parametrize(("metric", "question", "label"), [
+    ("blood_glucose", "هل كان السكر مرتفعًا الأسبوع الماضي؟", "سكر الدم"),
+    ("blood_pressure", "هل كان الضغط منخفضًا الأسبوع الماضي؟", "ضغط الدم"),
+])
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_qualitative_status_response_uses_data_availability_without_medical_classification(metric, question, label, count):
+    statistics = []
+    if count >= 2:
+        if metric == "blood_glucose":
+            definitions = [("blood_glucose", "mmol/L", "5.20", "4.80", "5.60")]
+        else:
+            definitions = [
+                ("systolic", "mmHg", "120.00", "110.00", "130.00"),
+                ("diastolic", "mmHg", "80.00", "70.00", "90.00"),
+                ("pulse", "bpm", "70.00", "60.00", "80.00"),
+            ]
+        statistics = [
+            {"fact_id": f"f_{index + 2:08x}", "fact_type": "statistic", "unit": unit,
+             "value": {"kind": "statistic", "metric": statistic_metric, "status": "complete",
+                 "reading_count": count, "mean": mean, "minimum": minimum, "maximum": maximum}}
+            for index, (statistic_metric, unit, mean, minimum, maximum) in enumerate(definitions)
+        ]
+    request = qualitative_status_request(question, metric, count, statistics)
+    provider = FakeProvider(content={"explanation": "يجب ألا يستدعى", "referenced_fact_ids": []})
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.COMPLETED
+    assert provider.requests == []
+    assert "custom" not in response.explanation
+    if count == 0:
+        assert f"لا توجد قراءات {label} مسجلة" in response.explanation
+        assert "لا تتوفر بيانات لتقييم" in response.explanation
+        assert "عدد قراءات" not in response.explanation
+    elif count == 1:
+        assert "قراءة واحدة فقط" in response.explanation
+        assert "لا تكفي قراءة واحدة" in response.explanation
+        assert "اتجاه" not in response.explanation
+    else:
+        assert f"تتوفر {count} قراءة" in response.explanation
+        assert "لا أستنتج تصنيفًا صحيًا أو تشخيصًا" in response.explanation
+        assert "المتوسط" in response.explanation
+        assert "5.20" in response.explanation if metric == "blood_glucose" else "120.00" in response.explanation
+
+
+def test_explicit_count_question_remains_a_count_response_not_a_qualitative_assessment():
+    request = qualitative_status_request("كم عدد قراءات السكر الأسبوع الماضي؟", "blood_glucose", 3)
+    response = run_immediate(AssistantService(None, enabled=True).respond(request))
+    assert response.status is AssistantStatus.COMPLETED
+    assert "عدد قراءات سكر الدم المسجلة: 3" in response.explanation
+    assert "لا أستنتج تصنيفًا صحيًا" not in response.explanation
+
+
+@pytest.mark.parametrize(("pulse_count", "expected_status"), [
+    (8, AssistantStatus.COMPLETED),
+    (10, AssistantStatus.COMPLETED),
+    (12, AssistantStatus.ERROR),
+])
+def test_legacy_blood_pressure_statistics_validate_component_specific_pulse_count(pulse_count, expected_status):
+    facts = [
+        {"fact_id": "f_11111111", "fact_type": "reading_count",
+         "value": {"kind": "count", "metric": "bp_reading_count", "value": 10}},
+        *[
+            {"fact_id": fact_id, "fact_type": "statistic", "unit": unit,
+             "value": {"kind": "statistic", "metric": metric, "status": "complete",
+                 "reading_count": reading_count, "mean": mean, "minimum": minimum, "maximum": maximum}}
+            for fact_id, metric, unit, reading_count, mean, minimum, maximum in (
+                ("f_22222222", "systolic", "mmHg", 10, "120.00", "100.00", "140.00"),
+                ("f_33333333", "diastolic", "mmHg", 10, "80.00", "60.00", "100.00"),
+                ("f_44444444", "pulse", "bpm", pulse_count, "70.00", "60.00", "90.00"),
+            )
+        ],
+    ]
+    request = legacy_summary_request(facts)
+    provider = FakeProvider(content={"explanation": "مخرجات غير متوقعة", "referenced_fact_ids": []})
+
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is expected_status
+    assert provider.requests == []
+    if expected_status is AssistantStatus.ERROR:
+        assert response.error_category is AssistantErrorCategory.INVALID_OUTPUT
+        assert response.explanation is None
+    else:
+        assert "النبض: المتوسط 70.00، الأدنى 60.00، الأعلى 90.00 bpm" in response.explanation
+        assert "120.00" in response.explanation and "80.00" in response.explanation
+        assert response.facts == request.facts
+
+
+@pytest.mark.parametrize(("count_metric", "metric", "unit"), [
+    ("bp_reading_count", "systolic", "mmHg"),
+    ("bp_reading_count", "diastolic", "mmHg"),
+    ("glucose_reading_count", "blood_glucose", "mmol/L"),
+])
+def test_legacy_statistic_rejects_count_mismatch_without_provider(count_metric, metric, unit):
+    count = {"fact_id": "f_55555555", "fact_type": "reading_count",
+        "value": {"kind": "count", "metric": count_metric, "value": 10}}
+    statistic = {"fact_id": "f_66666666", "fact_type": "statistic", "unit": unit,
+        "value": {"kind": "statistic", "metric": metric, "status": "complete", "reading_count": 9,
+            "mean": "5.20" if metric == "blood_glucose" else "100.00",
+            "minimum": "4.80" if metric == "blood_glucose" else "80.00",
+            "maximum": "5.60" if metric == "blood_glucose" else "120.00"}}
+    request = legacy_summary_request([count, statistic])
+    provider = FakeProvider(content={"explanation": "مخرجات غير متوقعة", "referenced_fact_ids": []})
+
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.ERROR
+    assert response.error_category is AssistantErrorCategory.INVALID_OUTPUT
+    assert response.explanation is None
+    assert provider.requests == []
+
+def test_legacy_comparison_and_trend_render_from_validated_facts():
+    trend = {"fact_id": "f_10101010", "fact_type": "trend", "unit": "mmol/L",
+        "value": {"kind": "trend", "metric": "blood_glucose", "status": "complete", "direction": "increasing",
+            "delta": "0.40", "percent_delta": None, "current_count": 3, "comparison_count": 3}}
+    comparison = {"fact_id": "f_20202020", "fact_type": "comparison", "unit": "mmol/L",
+        "value": {"kind": "comparison", "metric": "blood_glucose", "status": "complete",
+            "current_value": "5.60", "comparison_value": "5.20", "delta": "0.40", "direction": "increasing",
+            "current_count": 3, "comparison_count": 3}}
+    quality = {"fact_id": "f_30303030", "fact_type": "quality",
+        "value": {"kind": "quality", "fully_missing_days": ["2026-11-22"],
+            "partial_coverage_days": ["2026-11-25"], "warnings": ["duplicate_timestamps"]}}
+    request = legacy_summary_request([trend, comparison, quality])
+    provider = FakeProvider(content={"explanation": "تغيرت 80% في 2026-12-01", "referenced_fact_ids": ["f_10101010"]})
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert "اتجاه سكر الدم: ارتفاع بمقدار 0.40 mmol/L" in response.explanation
+    assert "الحالية 5.60" in response.explanation and "المقارنة 5.20" in response.explanation
+    assert "2026-11-22" in response.explanation and "2026-11-25" in response.explanation
+    assert "التوقيت المكرر" in response.explanation
+    assert "80%" not in response.explanation and "2026-12-01" not in response.explanation
+    assert provider.requests == []
+
+
+def test_malformed_legacy_analytics_fact_fails_safely_without_provider():
+    malformed = {"fact_id": "f_40404040", "fact_type": "statistic", "unit": "mmol/L",
+        "value": {"kind": "statistic", "metric": "blood_glucose", "status": "complete", "reading_count": 3,
+            "mean": None, "minimum": None, "maximum": None}}
+    request = legacy_summary_request([malformed])
+    provider = FakeProvider(content={"explanation": "نجاح", "referenced_fact_ids": ["f_40404040"]})
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.ERROR
+    assert response.error_category is AssistantErrorCategory.INVALID_OUTPUT
+    assert response.explanation is None
+    assert provider.requests == []
+
+
+@pytest.mark.parametrize("digits", ["135.00 mg/dL", "١٣٥٫٠٠ mg/dL"])
+def test_analytics_values_are_not_taken_from_arabic_or_western_provider_numerals(digits):
+    provider = FakeProvider(content={"explanation": f"المتوسط {digits} في 2026-12-01، تحسن 15%", "referenced_fact_ids": ["f_5678abcd"]})
+    request = generic_analytics_operation_request("aggregate")
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert "5.20 mmol/L" in response.explanation
+    assert "١٣٥" not in response.explanation and "135.00" not in response.explanation
+    assert "2026-12-01" not in response.explanation and "15%" not in response.explanation
+    assert provider.requests == []
+
+
+def test_generic_glucose_comparison_insufficient_data_preserves_both_means_without_inventing_change():
+    request = generic_comparison_request(status="insufficient_data")
+    text = AssistantService._render_analytics_operation(request.facts[0].value)
+
+    assert "الفترة 1 من 2026-11-14 إلى 2026-11-18" in text
+    assert "متوسط السكر 4.80 mmol/L" in text
+    assert "الفترة 2 من 2026-11-21 إلى 2026-11-25" in text
+    assert "متوسط السكر 5.20 mmol/L" in text
+    assert "لا تكفي البيانات لتحديد فرق أو اتجاه موثوق" in text
+    assert "0.40" not in text and "أعلى" not in text and "أقل" not in text
+
+
+@pytest.mark.parametrize(("baseline_count", "comparison_count", "available_period", "empty_period", "mean"), [
+    (3, 0, "الفترة 1", "الفترة 2", "4.80 mmol/L"),
+    (0, 3, "الفترة 2", "الفترة 1", "5.20 mmol/L"),
+])
+def test_generic_glucose_comparison_no_data_preserves_the_available_period_mean(
+    baseline_count, comparison_count, available_period, empty_period, mean,
+):
+    request = generic_comparison_request(status="no_data", baseline_count=baseline_count,
+        comparison_count=comparison_count)
+    text = AssistantService._render_analytics_operation(request.facts[0].value)
+
+    assert available_period in text and mean in text
+    assert f"لا توجد قراءات مسجلة في {empty_period}" in text
+    assert "لا يمكن إتمام المقارنة" in text
+
+
+def test_generic_blood_pressure_comparison_insufficient_data_preserves_supported_component_means():
+    request = generic_comparison_request(metric="blood_pressure", status="insufficient_data")
+    text = AssistantService._render_analytics_operation(request.facts[0].value)
+
+    assert "متوسط الانقباضي 120.00 mmHg" in text
+    assert "متوسط الانبساطي 80.00 mmHg" in text
+    assert "متوسط الانقباضي 121.00 mmHg" in text
+    assert "متوسط الانبساطي 81.00 mmHg" in text
+    assert "النبض" not in text
+    assert "لا تكفي البيانات لتحديد فرق أو اتجاه موثوق" in text
+
+
+def test_generic_blood_pressure_comparison_no_data_preserves_available_components_and_names_empty_period():
+    request = generic_comparison_request(metric="blood_pressure", status="no_data",
+        baseline_count=3, comparison_count=0)
+    text = AssistantService._render_analytics_operation(request.facts[0].value)
+
+    assert "متوسط الانقباضي 120.00 mmHg" in text
+    assert "متوسط الانبساطي 80.00 mmHg" in text
+    assert "لا توجد قراءات مسجلة في الفترة 2 من 2026-11-21 إلى 2026-11-25" in text
+    assert "لا يمكن إتمام المقارنة" in text
+    assert "121.00" not in text
+
+
+def test_generic_blood_pressure_comparison_no_data_preserves_comparison_period_when_baseline_is_empty():
+    request = generic_comparison_request(metric="blood_pressure", status="no_data",
+        baseline_count=0, comparison_count=3)
+    text = AssistantService._render_analytics_operation(request.facts[0].value)
+
+    assert "متوسط الانقباضي 121.00 mmHg" in text
+    assert "متوسط الانبساطي 81.00 mmHg" in text
+    assert "في الفترة 2 من 2026-11-21 إلى 2026-11-25" in text
+    assert "لا توجد قراءات مسجلة في الفترة 1 من 2026-11-14 إلى 2026-11-18" in text
+    assert "لا يمكن إتمام المقارنة" in text
+    assert "120.00" not in text and "80.00" not in text
+
+
+@pytest.mark.parametrize("malformation", [
+    "no_data_both_periods_have_readings",
+    "insufficient_data_empty_period",
+    "wrong_baseline_period_id",
+    "boolean_reading_count",
+    "nested_count_mismatch",
+    "missing_mean",
+    "missing_insufficient_change",
+])
+def test_generic_comparison_rejects_contradictory_status_or_period_statistics(malformation):
+    status = "no_data" if malformation == "no_data_both_periods_have_readings" else "insufficient_data"
+    request = generic_comparison_request(status=status,
+        baseline_count=0 if malformation == "insufficient_data_empty_period" else 3,
+        comparison_count=3)
+    value = request.facts[0].value
+    if malformation == "wrong_baseline_period_id":
+        value.data["baseline"]["period_id"] = "unexpected"
+    elif malformation == "boolean_reading_count":
+        value.data["baseline"]["reading_count"] = True
+    elif malformation == "nested_count_mismatch":
+        value.data["baseline"]["glucose"]["reading_count"] = 2
+    elif malformation == "missing_mean":
+        value.data["baseline"]["glucose"].pop("mean")
+    elif malformation == "missing_insufficient_change":
+        value.data["blood_glucose_change"] = {"status": "completed", "difference": None}
+
+    assert AssistantService._render_analytics_operation(value) is None
+
+
+def test_generic_blood_pressure_rejects_insufficient_status_when_only_pulse_change_is_insufficient():
+    request = generic_comparison_request(metric="blood_pressure", status="insufficient_data")
+    value = request.facts[0].value
+    completed_change = {"status": "completed", "difference": "1.00", "absolute_difference": "1.00",
+        "percentage_difference": "0.83", "direction": "higher"}
+    value.data["systolic_change"] = completed_change
+    value.data["diastolic_change"] = completed_change
+
+    assert AssistantService._render_analytics_operation(value) is None
+
+
+def test_generic_comparison_malformed_fact_returns_safe_invalid_output():
+    request = generic_comparison_request(status="insufficient_data")
+    request.facts[0].value.data["baseline"]["period_id"] = "unexpected"
+
+    response = run_immediate(AssistantService(ImmediateProvider(), enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.ERROR
+    assert response.error_category is AssistantErrorCategory.INVALID_OUTPUT
+    assert "unexpected" not in (response.explanation or "")
+
+
+@pytest.mark.parametrize("comparison_status", ["no_data", "insufficient_data"])
+def test_unavailable_comparison_does_not_suppress_an_independent_successful_operation(comparison_status):
+    request = generic_comparison_request(status=comparison_status,
+        baseline_count=0 if comparison_status == "no_data" else 3,
+        comparison_count=3)
+    provider = ImmediateProvider()
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+
+    assert response.status is AssistantStatus.COMPLETED
+    expected = "لا يمكن إتمام المقارنة" if comparison_status == "no_data" else "لا تكفي البيانات"
+    assert expected in response.explanation
+    assert "متوسط سكر الدم 5.20 mmol/L" in response.explanation
+    assert provider.requests == []
+
+
+@pytest.mark.parametrize("case", ["timeout", "invalid", "altered", "omitted"])
+def test_generic_compound_results_survive_provider_failure_invalid_output_or_omission(case):
+    if case == "timeout":
+        provider = FakeProvider(error=ProviderError(ProviderErrorCategory.TIMEOUT))
+    elif case == "invalid":
+        provider = FakeProvider(content={"explanation": "مخرجات غير صالحة"})
+    elif case == "altered":
+        provider = FakeProvider(content={"explanation": "حذفت عملية وأضفت 99.99 mmol/L للفترة الخاطئة", "referenced_fact_ids": ["f_1234abcd"]})
+    else:
+        provider = FakeProvider(content={"explanation": "إجابة ناقصة", "referenced_fact_ids": ["f_1234abcd"]})
+    request = glucose_compound_request(question="حلل هذه النتائج المتاحة.")
+    response = run_immediate(AssistantService(provider, enabled=True).respond(request))
+    assert response.status is AssistantStatus.COMPLETED
+    assert "متوسط سكر الدم 5.20 mmol/L" in response.explanation
+    assert "أعلى قراءة 5.60" in response.explanation
+    assert "2026-11-27" in response.explanation
+    assert response.referenced_fact_ids == [item.fact_id for item in request.facts]
     assert provider.requests == []
 
 
@@ -1041,13 +1850,19 @@ def test_unmatched_average_question_remains_eligible_for_normal_provider_path():
     response = run_immediate(AssistantService(provider, enabled=True).respond(request))
 
     assert response.status is AssistantStatus.COMPLETED
-    assert provider.requests
+    assert "5.20 mmol/L" in response.explanation
+    assert provider.requests == []
 
 
 def test_blood_pressure_question_remains_eligible_for_normal_provider_path():
     provider = ImmediateProvider(reference_id="f_00000001")
     request = validate_request(payload("conversation", intent="direct_query", scope="blood_pressure",
-        question="ما ضغط الدم لدي؟"))
+        question="ما ضغط الدم لدي؟", facts=[{
+            "fact_id": "f_00000001", "fact_type": "reading",
+            "value": {"kind": "reading", "measurement": "blood_pressure", "systolic": 120,
+                "diastolic": 80, "pulse": 70, "glucose_value": None, "unit": "mmHg",
+                "measured_at": "2026-11-25T08:00:00Z"},
+        }]))
     response = run_immediate(AssistantService(provider, enabled=True).respond(request))
 
     assert response.status is AssistantStatus.COMPLETED
@@ -1071,7 +1886,8 @@ def test_question_without_previous_week_comparison_remains_on_normal_provider_pa
     request = glucose_weekly_comparison_request(question="هل متوسط السكر هذا الأسبوع؟")
     response = run_immediate(AssistantService(provider, enabled=True).respond(request))
     assert response.status is AssistantStatus.COMPLETED
-    assert provider.requests
+    assert "0.40 mmol/L" in response.explanation
+    assert provider.requests == []
 
 
 @pytest.mark.anyio
@@ -1083,7 +1899,7 @@ def test_question_without_previous_week_comparison_remains_on_normal_provider_pa
 async def test_orchestration_uses_provider_contract_prompt_type_and_known_fact_references(intent):
     provider = FakeProvider()
     request = validate_request(
-        payload("conversation", intent=intent, scope="overall")
+        payload("conversation", intent=intent, scope="overall", facts=[non_analytics_finding_fact()])
     )
     assert isinstance(request, ConversationRequest)
     assert request.question is None
@@ -1103,7 +1919,12 @@ async def test_orchestration_uses_provider_contract_prompt_type_and_known_fact_r
 async def test_direct_queries_use_provider_but_observation_facts_are_not_used_by_other_intents():
     provider = FakeProvider()
     direct_request = validate_request(
-        payload("conversation", intent="direct_query", scope="blood_pressure", question="ما عدد قراءات الضغط؟")
+        payload("conversation", intent="direct_query", scope="blood_pressure", question="ما آخر قراءة ضغط؟", facts=[{
+            "fact_id": "f_00000001", "fact_type": "reading",
+            "value": {"kind": "reading", "measurement": "blood_pressure", "systolic": 120,
+                "diastolic": 80, "pulse": 70, "glucose_value": None, "unit": "mmHg",
+                "measured_at": "2026-11-25T08:00:00Z"},
+        }])
     )
     direct_response = await AssistantService(provider, enabled=True).respond(direct_request)
 
@@ -1137,7 +1958,7 @@ async def test_direct_queries_use_provider_but_observation_facts_are_not_used_by
     ],
 )
 async def test_invalid_output_and_unknown_or_duplicate_references_are_rejected(content):
-    request = validate_request(payload())
+    request = validate_request(payload(facts=[non_analytics_finding_fact()]))
     response = await AssistantService(FakeProvider(content=content), enabled=True).respond(request)
 
     assert response.error_category is AssistantErrorCategory.INVALID_OUTPUT
@@ -1169,7 +1990,7 @@ async def test_disabled_or_insufficient_requests_do_not_call_provider():
     ],
 )
 async def test_provider_failures_map_to_safe_categories_without_leaking(provider_error, expected):
-    request = validate_request(payload())
+    request = validate_request(payload(facts=[non_analytics_finding_fact()]))
     response = await AssistantService(FakeProvider(error=provider_error), enabled=True).respond(request)
 
     assert response.error_category is expected
@@ -1179,7 +2000,7 @@ async def test_provider_failures_map_to_safe_categories_without_leaking(provider
 
 @pytest.mark.anyio
 async def test_assistant_diagnostic_logs_only_fixed_provider_and_response_metadata(caplog):
-    request = validate_request(payload())
+    request = validate_request(payload(facts=[non_analytics_finding_fact()]))
     provider_error = ProviderError(ProviderErrorCategory.UNKNOWN)
     provider_error.http_status = 404
     provider = FakeProvider(error=provider_error)

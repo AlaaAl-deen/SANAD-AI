@@ -4,6 +4,7 @@ namespace Tests\Unit\Modules\Intelligence;
 
 use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
 use App\Modules\Intelligence\Exceptions\AnalyticsProcessingTimeoutException;
+use App\Modules\Intelligence\Services\AnalyticsV2ResponseValidator;
 use App\Modules\Intelligence\Services\AnalyticsV2ServiceClient;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -104,6 +105,35 @@ final class AnalyticsV2ServiceClientTest extends TestCase
         $this->assertInvalidResponse();
     }
 
+    public function test_contradictory_no_data_and_insufficient_data_results_are_rejected(): void
+    {
+        foreach (['no_data', 'insufficient_data'] as $status) {
+            $response = $this->responsePayload();
+            $response['results'][0]['status'] = $status;
+            Http::fake(['http://python.test:8001/api/v2/analytics' => Http::response($response, 200)]);
+            $this->assertInvalidResponse();
+        }
+    }
+
+    public function test_duplicate_result_operation_ids_are_rejected(): void
+    {
+        $payload = $this->requestPayload();
+        $payload['operations'][] = [
+            'operation_id' => 'op_second', 'operation' => 'aggregate', 'metric' => 'blood_glucose',
+            'period_id' => 'period_current', 'reading_set_id' => 'set_current',
+        ];
+        $response = $this->responsePayload($payload);
+        $response['results'][] = $response['results'][0];
+        Http::fake(['http://python.test:8001/api/v2/analytics' => Http::response($response, 200)]);
+
+        try {
+            app(AnalyticsV2ServiceClient::class)->analyze($payload, []);
+            $this->fail('Expected duplicate operation results to be rejected.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Analytics service returned an invalid response.', $exception->getMessage());
+        }
+    }
+
     public function test_extremum_source_reference_must_resolve_in_the_current_request(): void
     {
         $payload = $this->requestPayload();
@@ -131,6 +161,79 @@ final class AnalyticsV2ServiceClientTest extends TestCase
         $this->assertInvalidResponse($payload, ['opaque_ref_000001'=>[
             'metric'=>'blood_glucose','measured_at'=>'2026-11-20T08:00:00Z','value'=>'9.99','unit'=>'mmol/L',
         ]]);
+    }
+
+    public function test_python_half_even_glucose_extrema_values_are_accepted(): void
+    {
+        foreach ([
+            ['70', '3.88'],
+            ['110', '6.10'],
+            ['69.99', '3.88'],
+            ['70.01', '3.89'],
+            ['109.99', '6.10'],
+            ['110.01', '6.11'],
+        ] as [$sourceValue, $canonicalValue]) {
+            [$payload, $response, $sourceMap] = $this->glucoseExtremaFixture($sourceValue, $canonicalValue);
+            $decoded = json_decode(json_encode($response, JSON_THROW_ON_ERROR), flags: JSON_THROW_ON_ERROR);
+            $mapped = (new AnalyticsV2ResponseValidator)->validate($decoded, $payload, $sourceMap);
+
+            $this->assertSame($canonicalValue, $mapped['results'][0]['data']['glucose_minimum']['value']);
+            $this->assertSame($canonicalValue, $mapped['results'][0]['data']['glucose_maximum']['value']);
+        }
+
+        [$payload, $response, $sourceMap] = $this->glucoseExtremaFixture('70', '3.88');
+        Http::fake(['http://python.test:8001/api/v2/analytics' => Http::response($response, 200)]);
+        $mapped = app(AnalyticsV2ServiceClient::class)->analyze($payload, $sourceMap);
+        $this->assertSame('3.88', $mapped['results'][0]['data']['glucose_maximum']['value']);
+    }
+
+    public function test_half_up_glucose_tie_value_is_rejected_as_a_source_mismatch(): void
+    {
+        [$payload, $response, $sourceMap] = $this->glucoseExtremaFixture('70', '3.89');
+        Http::fake(['http://python.test:8001/api/v2/analytics' => Http::response($response, 200)]);
+
+        try {
+            app(AnalyticsV2ServiceClient::class)->analyze($payload, $sourceMap);
+            $this->fail('Expected a non-Python rounding result to be rejected.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Analytics service returned an invalid response.', $exception->getMessage());
+        }
+    }
+
+    public function test_blood_pressure_extrema_source_validation_remains_unchanged(): void
+    {
+        $payload = $this->requestPayload();
+        $payload['reading_sets'][0]['blood_glucose_readings'] = [];
+        $payload['reading_sets'][0]['blood_pressure_readings'] = [[
+            'source_ref' => 'opaque_ref_000001', 'measured_at' => '2026-11-20T08:00:00Z',
+            'systolic' => 120, 'diastolic' => 80, 'pulse' => 64, 'unit' => 'mmHg',
+        ]];
+        $payload['operations'] = [[
+            'operation_id' => 'op_extrema', 'operation' => 'extrema', 'metric' => 'blood_pressure',
+            'period_id' => 'period_current', 'reading_set_id' => 'set_current',
+        ]];
+        $reading = ['value' => 120, 'measured_at' => '2026-11-20T08:00:00Z', 'source_ref' => 'opaque_ref_000001'];
+        $response = $this->responsePayload($payload, [
+            'kind' => 'extrema', 'metric' => 'blood_pressure', 'period_id' => 'period_current',
+            'source_reading_count' => 1,
+            'glucose_minimum' => null, 'glucose_maximum' => null,
+            'blood_pressure' => [
+                'systolic_minimum' => $reading, 'systolic_maximum' => $reading,
+                'diastolic_minimum' => ['value' => 80, 'measured_at' => $reading['measured_at'], 'source_ref' => $reading['source_ref']],
+                'diastolic_maximum' => ['value' => 80, 'measured_at' => $reading['measured_at'], 'source_ref' => $reading['source_ref']],
+                'pulse_minimum' => ['value' => 64, 'measured_at' => $reading['measured_at'], 'source_ref' => $reading['source_ref']],
+                'pulse_maximum' => ['value' => 64, 'measured_at' => $reading['measured_at'], 'source_ref' => $reading['source_ref']],
+            ],
+        ]);
+        Http::fake(['http://python.test:8001/api/v2/analytics' => Http::response($response, 200)]);
+
+        $mapped = app(AnalyticsV2ServiceClient::class)->analyze($payload, ['opaque_ref_000001' => [
+            'metric' => 'blood_pressure', 'measured_at' => '2026-11-20T08:00:00.000000Z',
+            'systolic' => 120, 'diastolic' => 80, 'pulse' => 64, 'unit' => 'mmHg',
+        ]]);
+
+        $this->assertSame(120, $mapped['results'][0]['data']['blood_pressure']['systolic_maximum']['value']);
+        $this->assertSame(80, $mapped['results'][0]['data']['blood_pressure']['diastolic_minimum']['value']);
     }
 
     public function test_python_processing_timeout_is_preserved_as_a_safe_typed_failure(): void
@@ -196,6 +299,33 @@ final class AnalyticsV2ServiceClientTest extends TestCase
                 'period_id' => 'period_current', 'reading_set_id' => 'set_current',
             ]],
         ];
+    }
+
+    private function glucoseExtremaFixture(string $sourceValue, string $canonicalValue): array
+    {
+        $payload = $this->requestPayload();
+        $payload['reading_sets'][0]['blood_glucose_readings'][0]['value'] = $sourceValue;
+        $payload['reading_sets'][0]['blood_glucose_readings'][0]['unit'] = 'mg/dL';
+        $payload['operations'] = [[
+            'operation_id' => 'op_extrema', 'operation' => 'extrema', 'metric' => 'blood_glucose',
+            'period_id' => 'period_current', 'reading_set_id' => 'set_current',
+        ]];
+        $item = [
+            'value' => $canonicalValue,
+            'measured_at' => '2026-11-20T08:00:00Z',
+            'source_ref' => 'opaque_ref_000001',
+        ];
+        $response = $this->responsePayload($payload, [
+            'kind' => 'extrema', 'metric' => 'blood_glucose', 'period_id' => 'period_current',
+            'source_reading_count' => 1,
+            'glucose_minimum' => $item, 'glucose_maximum' => $item, 'blood_pressure' => null,
+        ]);
+        $sourceMap = ['opaque_ref_000001' => [
+            'metric' => 'blood_glucose', 'measured_at' => '2026-11-20T08:00:00.000000Z',
+            'value' => $sourceValue, 'unit' => 'mg/dL', 'context' => 'unspecified',
+        ]];
+
+        return [$payload, $response, $sourceMap];
     }
 
     private function responsePayload(?array $request = null, ?array $data = null): array

@@ -41,8 +41,8 @@ def _grounded_payload():
         "context": {"period": "7d", "timezone": "Asia/Aden", "as_of": "2026-11-30"},
         "facts": [{
             "fact_id": "f_1234abcd",
-            "fact_type": "reading_count",
-            "value": {"kind": "count", "metric": "bp_reading_count", "value": 4},
+            "fact_type": "finding",
+            "value": {"kind": "finding", "code": "no_medications"},
         }],
     }
 
@@ -50,7 +50,7 @@ def _grounded_payload():
 def _post(payload, provider_content=None, *, invalid_response=None):
     async def run():
         provider = FixedProvider(provider_content or {
-            "explanation": "تتضمن الفترة أربعة قياسات.",
+            "explanation": "لا توجد أدوية مسجلة.",
             "referenced_fact_ids": ["f_1234abcd"],
         })
         app = create_app(

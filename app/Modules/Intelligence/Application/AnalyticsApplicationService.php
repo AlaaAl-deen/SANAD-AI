@@ -37,10 +37,13 @@ final class AnalyticsApplicationService
         int $patientProfileId,
         array $selection,
         ?AssistantTurnDeadline $deadline = null,
+        ?DateTimeImmutable $turnAsOf = null,
     ): array
     {
         [$selection, $zone] = $this->validateSelection($selection);
-        $asOf = CarbonImmutable::now('UTC');
+        $asOf = $turnAsOf === null
+            ? CarbonImmutable::now('UTC')
+            : CarbonImmutable::instance($turnAsOf)->setTimezone(new DateTimeZone('UTC'));
         $localAsOfDate = $asOf->setTimezone($zone)->format('Y-m-d');
 
         if ($selection['period'] === 'custom') {
@@ -67,6 +70,7 @@ final class AnalyticsApplicationService
             throw new InvalidAnalyticsSelectionException('Current period must have positive elapsed duration.');
         }
         $currentWindow = ['start_utc' => $currentStart, 'end_utc' => $currentEnd];
+        $currentReadingEnd = $turnAsOf === null ? $nominalEnd : $currentEnd;
 
         $comparisonWindow = null;
         if ($selection['include_comparison']) {
@@ -92,8 +96,8 @@ final class AnalyticsApplicationService
         // Authorization must complete before any retrieval query is issued.
         $this->healthReadingManager->authorize($principal, $patientProfileId);
 
-        $currentPressure = $this->readings->bloodPressure($patientProfileId, $currentStart, $nominalEnd);
-        $currentGlucose = $this->readings->bloodGlucose($patientProfileId, $currentStart, $nominalEnd);
+        $currentPressure = $this->readings->bloodPressure($patientProfileId, $currentStart, $currentReadingEnd);
+        $currentGlucose = $this->readings->bloodGlucose($patientProfileId, $currentStart, $currentReadingEnd);
         $comparisonPressure = $comparisonGlucose = null;
         if ($comparisonWindow !== null) {
             $comparisonPressure = $this->readings->bloodPressure(
@@ -115,7 +119,7 @@ final class AnalyticsApplicationService
             asOf: $asOf,
             selection: $selection,
             currentWindow: $currentWindow,
-            currentNominalEnd: $nominalEnd,
+            currentReadingEnd: $currentReadingEnd,
             comparisonWindow: $comparisonWindow,
             currentPressure: $currentPressure,
             currentGlucose: $currentGlucose,

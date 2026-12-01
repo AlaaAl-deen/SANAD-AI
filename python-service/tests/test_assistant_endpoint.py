@@ -28,6 +28,18 @@ def summary_payload(**extra):
     }
 
 
+def provider_payload(**extra):
+    """Use an actual non-analytics finding for provider-path endpoint tests."""
+    return summary_payload(
+        facts=[{
+            "fact_id": "f_1234abcd",
+            "fact_type": "finding",
+            "value": {"kind": "finding", "code": "no_medications"},
+        }],
+        **extra,
+    )
+
+
 class FakeProvider:
     def __init__(self, *, error=None):
         self.calls = []
@@ -39,7 +51,7 @@ class FakeProvider:
             raise self.error
         return ProviderResult(
             content={
-                "explanation": "تتضمن الفترة أربعة قياسات.",
+                "explanation": "لا توجد أدوية مسجلة.",
                 "referenced_fact_ids": ["f_1234abcd"],
             },
             provider="fake",
@@ -70,12 +82,12 @@ async def enabled_client(provider):
 async def test_valid_authenticated_request_returns_validated_assistant_response(caplog):
     provider = FakeProvider()
     async with enabled_client(provider) as (application, client):
-        response = await client.post("/api/v1/assistant", json=summary_payload())
+        response = await client.post("/api/v1/assistant", json=provider_payload())
 
     assert response.status_code == 200
     result = AssistantResponse.model_validate_json(response.text)
     assert result.status is AssistantStatus.COMPLETED
-    assert result.explanation == "تتضمن الفترة أربعة قياسات."
+    assert result.explanation == "لا توجد أدوية مسجلة."
     assert result.referenced_fact_ids == ["f_1234abcd"]
     assert len(provider.calls) == 1
     assert "synthetic-test-service-key" not in caplog.text
@@ -110,8 +122,8 @@ async def test_endpoint_reuses_one_lifecycle_managed_provider_for_multiple_reque
             base_url="http://testserver",
             headers={"X-Service-API-Key": SERVICE_API_KEY},
         ) as client:
-            first = await client.post("/api/v1/assistant", json=summary_payload())
-            second = await client.post("/api/v1/assistant", json=summary_payload())
+            first = await client.post("/api/v1/assistant", json=provider_payload())
+            second = await client.post("/api/v1/assistant", json=provider_payload())
 
         assert first.status_code == second.status_code == 200
         assert application.state.text_generation_provider is managed_provider is provider
@@ -133,6 +145,183 @@ async def test_missing_and_invalid_api_keys_are_rejected_before_assistant_valida
     assert invalid.json()["error"]["message"] == "Authentication failed."
     assert SERVICE_API_KEY not in invalid.text
     assert "synthetic-wrong-service-key" not in invalid.text
+
+
+async def test_v2_plan_http_endpoint_returns_explicit_maximum_operation_plans():
+    provider = FakeProvider()
+    async with enabled_client(provider) as (application, client):
+        this_month = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "ما أعلى قراءة سكر عندي خلال هذا الشهر؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+        last_seven_days = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "ما أعلى قراءة سكر سجلتها عندي خلال آخر 7 أيام؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+        pressure_minimum = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "ما أدنى قراءة ضغط الدم لدي خلال آخر 7 أيام؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+        pressure_maximum = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "ما أعلى قراءة ضغط الدم لدي خلال هذا الشهر؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+
+    assert this_month.status_code == last_seven_days.status_code == pressure_minimum.status_code == pressure_maximum.status_code == 200
+    month_plan = this_month.json()
+    assert month_plan["status"] == "planned"
+    assert month_plan["plan_type"] == "analytics_operations"
+    assert month_plan["periods"] == [{
+        "period_id": "blood_glucose_requested_period",
+        "start_date": "2026-11-01",
+        "end_date": "2026-11-30",
+    }]
+    assert month_plan["operations"] == [{
+        "operation_id": "blood_glucose_maximum_requested_period",
+        "operation": "extrema",
+        "metric": "blood_glucose",
+        "period_id": "blood_glucose_requested_period",
+    }]
+    week_plan = last_seven_days.json()
+    assert [(period["start_date"], period["end_date"]) for period in week_plan["periods"]] == [
+        ("2026-11-24", "2026-11-30"),
+    ]
+    assert [(operation["operation"], operation["metric"]) for operation in week_plan["operations"]] == [
+        ("extrema", "blood_glucose"),
+    ]
+    pressure_plan = pressure_minimum.json()
+    assert [(operation["operation"], operation["metric"]) for operation in pressure_plan["operations"]] == [
+        ("extrema", "blood_pressure"),
+    ]
+    assert [(operation["operation"], operation["metric"]) for operation in pressure_maximum.json()["operations"]] == [
+        ("extrema", "blood_pressure"),
+    ]
+    assert "clarification_target" not in month_plan
+    assert "clarification_target" not in week_plan
+    assert provider.calls == []
+
+
+async def test_v2_plan_http_endpoint_serializes_period_and_general_ambiguity_separately():
+    provider = FakeProvider()
+    async with enabled_client(provider) as (_, client):
+        missing_period = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "كم أعلى قيمة لسكر الدم؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+        broad_health = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "هل تحسنت صحتي؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+
+    assert missing_period.status_code == broad_health.status_code == 200
+    period_plan = missing_period.json()
+    assert period_plan["status"] == "ambiguous"
+    assert period_plan["clarification_target"] == "period"
+    assert period_plan["plan_type"] is None
+    assert period_plan["periods"] == [] and period_plan["operations"] == []
+
+    broad_plan = broad_health.json()
+    assert broad_plan["status"] == "ambiguous"
+    assert broad_plan["plan_type"] is None
+    assert "clarification_target" not in broad_plan
+    assert broad_plan["periods"] == [] and broad_plan["operations"] == []
+    assert provider.calls == []
+
+
+async def test_v2_plan_http_endpoint_routes_explicit_count_to_legacy_statistics():
+    provider = FakeProvider()
+    async with enabled_client(provider) as (_, client):
+        november = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "كم عدد قراءات سكر الدم التي سجلتها خلال شهر نوفمبر 2026؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+        last_seven_days = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "كم قراءة ضغط الدم لدي خلال آخر 7 أيام؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+        missing_period = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "كم عدد قراءات السكر؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+
+    assert november.status_code == last_seven_days.status_code == missing_period.status_code == 200
+    month_plan = november.json()
+    assert month_plan == {
+        "status": "planned", "plan_type": "legacy",
+        "query_type": "statistics", "metric": "blood_glucose",
+        "start_date": "2026-11-01", "end_date": "2026-11-30",
+        "periods": [], "operations": [],
+    }
+    week_plan = last_seven_days.json()
+    assert week_plan["status"] == "planned" and week_plan["plan_type"] == "legacy"
+    assert week_plan["query_type"] == "statistics" and week_plan["metric"] == "blood_pressure"
+    assert (week_plan["start_date"], week_plan["end_date"]) == ("2026-11-24", "2026-11-30")
+    assert week_plan["periods"] == [] and week_plan["operations"] == []
+    clarification = missing_period.json()
+    assert clarification["status"] == "ambiguous" and clarification["clarification_target"] == "period"
+    assert clarification["periods"] == [] and clarification["operations"] == []
+    assert provider.calls == []
+
+
+async def test_v2_plan_http_endpoint_resolves_yearless_month_for_statistics_and_count():
+    provider = FakeProvider()
+    async with enabled_client(provider) as (_, client):
+        glucose_max = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "ما أعلى قراءة سكر في شهر نوفمبر؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+        pressure_average = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "ما متوسط ضغط الدم في نوفمبر؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-12"},
+        })
+        glucose_count = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "كم عدد قراءات السكر في نوفمبر؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+        pressure_count = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": "كم عدد قراءات ضغط الدم في نوفمبر؟",
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+
+    assert glucose_max.status_code == pressure_average.status_code == glucose_count.status_code == pressure_count.status_code == 200
+    maximum = glucose_max.json()
+    assert maximum["plan_type"] == "analytics_operations"
+    assert [(item["operation"], item["metric"]) for item in maximum["operations"]] == [
+        ("extrema", "blood_glucose"),
+    ]
+    assert [(item["start_date"], item["end_date"]) for item in maximum["periods"]] == [
+        ("2026-11-01", "2026-11-30"),
+    ]
+    average = pressure_average.json()
+    assert average["plan_type"] == "analytics_operations"
+    assert [(item["operation"], item["metric"]) for item in average["operations"]] == [
+        ("aggregate", "blood_pressure"),
+    ]
+    assert [(item["start_date"], item["end_date"]) for item in average["periods"]] == [
+        ("2026-11-01", "2026-11-12"),
+    ]
+    count = glucose_count.json()
+    assert count["plan_type"] == "legacy" and count["query_type"] == "statistics"
+    assert count["metric"] == "blood_glucose"
+    assert (count["start_date"], count["end_date"]) == ("2026-11-01", "2026-11-30")
+    bp_count = pressure_count.json()
+    assert bp_count["plan_type"] == "legacy" and bp_count["query_type"] == "statistics"
+    assert bp_count["metric"] == "blood_pressure"
+    assert (bp_count["start_date"], bp_count["end_date"]) == ("2026-11-01", "2026-11-30")
+    assert provider.calls == []
 
 
 async def test_missing_server_api_key_fails_closed_before_assistant_processing():
@@ -173,7 +362,7 @@ async def test_unavailable_provider_returns_safe_structured_error():
             base_url="http://testserver",
             headers={"X-Service-API-Key": SERVICE_API_KEY},
         ) as client:
-            response = await client.post("/api/v1/assistant", json=summary_payload())
+            response = await client.post("/api/v1/assistant", json=provider_payload())
 
     assert response.status_code == 200
     result = AssistantResponse.model_validate_json(response.text)
@@ -184,7 +373,10 @@ async def test_unavailable_provider_returns_safe_structured_error():
 
 async def test_direct_query_with_validated_facts_uses_provider():
     provider = FakeProvider()
-    payload = summary_payload(request_type="conversation", intent="direct_query", scope="overall", question="ما عدد القراءات؟")
+    payload = provider_payload(
+        request_type="conversation", intent="direct_query", scope="medication_schedule",
+        question="ما الأدوية المسجلة؟",
+    )
     async with enabled_client(provider) as (_, client):
         response = await client.post("/api/v1/assistant", json=payload)
 
@@ -286,7 +478,7 @@ async def test_fact_grounded_endpoint_still_rejects_completed_output_without_fac
             return ProviderResult(content={"explanation": "إجابة بلا مرجع."}, provider="fake", model="test-model")
 
     async with enabled_client(MissingReferenceProvider()) as (_, client):
-        response = await client.post("/api/v1/assistant", json=summary_payload())
+        response = await client.post("/api/v1/assistant", json=provider_payload())
 
     assert response.status_code == 200
     result = AssistantResponse.model_validate_json(response.text)
@@ -324,7 +516,7 @@ async def test_invalid_schema_rejects_free_text_question_safely(client):
 async def test_provider_errors_are_mapped_without_exposing_exception_details(caplog):
     provider = FakeProvider(error=ProviderError(ProviderErrorCategory.UNAVAILABLE))
     async with enabled_client(provider) as (_, client):
-        response = await client.post("/api/v1/assistant", json=summary_payload())
+        response = await client.post("/api/v1/assistant", json=provider_payload())
 
     assert response.status_code == 200
     result = AssistantResponse.model_validate_json(response.text)
@@ -337,7 +529,7 @@ async def test_provider_errors_are_mapped_without_exposing_exception_details(cap
 async def test_unexpected_provider_error_is_safe_and_not_logged(caplog):
     provider = FakeProvider(error=RuntimeError("synthetic sensitive provider detail"))
     async with enabled_client(provider) as (_, client):
-        response = await client.post("/api/v1/assistant", json=summary_payload())
+        response = await client.post("/api/v1/assistant", json=provider_payload())
 
     assert response.status_code == 200
     assert response.json()["error_category"] == "unavailable"

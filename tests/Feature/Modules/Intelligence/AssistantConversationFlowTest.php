@@ -6,12 +6,15 @@ use App\Models\User;
 use App\Modules\Audit\Contracts\AuditRecorder;
 use App\Modules\CareNetwork\Contracts\PatientDataAccessContract;
 use App\Modules\CareNetwork\Domain\PermissionGroup;
+use App\Modules\HealthData\Models\BloodGlucoseReading;
 use App\Modules\HealthData\Models\BloodPressureReading;
 use App\Modules\UserManagement\Models\PatientProfile;
 use App\Modules\UserManagement\Models\PersonalProfile;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Mockery;
 use Tests\TestCase;
@@ -143,6 +146,148 @@ final class AssistantConversationFlowTest extends TestCase
             ->assertJsonPath('facts.0.value.readings.1.measured_at','2025-01-01T20:59:59Z');
         $this->assertSame('Asia/Aden',$seen[0]['data']['context']['timezone']);
         $this->assertSame(['2025-01-01','2025-01-01'],[$seen[0]['data']['context']['start_date'],$seen[0]['data']['context']['end_date']]);
+    }
+
+    public function test_current_day_glucose_and_pressure_readings_stop_at_the_turn_as_of_in_aden(): void
+    {
+        $turnAsOf = '2026-11-25T07:00:00Z';
+        $localDate = '2026-11-25';
+        CarbonImmutable::setTestNow($turnAsOf);
+        try {
+            $actor=User::factory()->create();
+            $personal=PersonalProfile::query()->create(['user_id'=>$actor->id,'full_name'=>'Synthetic','date_of_birth'=>'1980-01-01','gender'=>'female','profile_completion_status'=>'complete']);
+            $patient=PatientProfile::query()->create(['personal_profile_id'=>$personal->id,'patient_number'=>'T'.str_pad((string)$actor->id,7,'0',STR_PAD_LEFT),'created_by_user_id'=>$actor->id]);
+            $this->actingAs($actor);
+            $access=Mockery::mock(PatientDataAccessContract::class);
+            $access->shouldReceive('allowsPatientSelfAccess')->with($actor,$patient->id)->andReturnTrue();
+            $this->app->instance(PatientDataAccessContract::class,$access);
+
+            $timestamps = [
+                '2026-11-24 20:59:59', // before the local day
+                '2026-11-24 21:00:00', // local day start, included
+                '2026-11-25 06:59:59', // immediately before turn_as_of
+                '2026-11-25 07:00:00', // exactly at turn_as_of, excluded
+                '2026-11-25 07:00:01', // after turn_as_of, excluded
+                '2026-11-25 21:00:00', // next local midnight, excluded
+            ];
+            foreach ($timestamps as $index => $measuredAt) {
+                $common=['patient_id'=>$patient->id,'recorded_by'=>$actor->id,'measured_at'=>$measuredAt,
+                    'measured_at_timezone'=>'UTC','timestamp_status'=>'resolved'];
+                BloodGlucoseReading::query()->forceCreate($common+['value'=>number_format(5.1+$index/10,3,'.',''),'unit'=>'mmol/L','context'=>'random']);
+                BloodPressureReading::query()->forceCreate($common+['systolic'=>120+$index,'diastolic'=>80+$index,'pulse'=>70+$index,'unit'=>'mmHg']);
+            }
+
+            $retrievalQueries=['blood_glucose_readings'=>[],'blood_pressure_readings'=>[]];
+            DB::listen(static function (QueryExecuted $query) use (&$retrievalQueries): void {
+                foreach (array_keys($retrievalQueries) as $table) {
+                    if (str_contains($query->sql,$table) && str_contains($query->sql,'measured_at')) {
+                        $retrievalQueries[$table][]=$query->bindings;
+                    }
+                }
+            });
+            $sent=[];
+            Http::fake(function (Request $request) use (&$sent,$localDate) {
+                $data=$request->data(); $sent[]=['url'=>$request->url(),'data'=>$data];
+                if (str_ends_with($request->url(),'/api/v2/assistant/plan')) {
+                    $metric=str_contains($data['question'],'سكر')?'blood_glucose':'blood_pressure';
+                    return Http::response($this->legacyPlan('period_readings',$metric,$localDate,$localDate),200);
+                }
+                return Http::response(['request_id'=>$data['request_id'],'status'=>'completed','language'=>'ar','facts'=>$data['facts'],
+                    'explanation'=>'قراءات الفترة المحددة.','referenced_fact_ids'=>array_column($data['facts'],'fact_id'),'error_category'=>null],200);
+            });
+
+            foreach ([
+                ['question'=>'اعرض قراءات السكر لهذا اليوم.','table'=>'blood_glucose_readings','field'=>'glucose_value','expected'=>['5.2','5.3']],
+                ['question'=>'اعرض قراءات الضغط لهذا اليوم.','table'=>'blood_pressure_readings','field'=>'systolic','expected'=>[121,122]],
+            ] as $case) {
+                $response=$this->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',[
+                    'message'=>$case['question'],'start_date'=>$localDate,'end_date'=>$localDate,'timezone'=>'Asia/Aden',
+                ]);
+                $response->assertOk()->assertJsonPath('facts.0.fact_type','reading_set')
+                    ->assertJsonPath('facts.0.value.total_count',2)
+                    ->assertJsonPath('facts.0.value.truncated',false);
+                $this->assertSame($case['expected'],array_column($response->json('facts.0.value.readings'),$case['field']));
+                $this->assertSame(['2026-11-24T21:00:00Z','2026-11-25T06:59:59Z'],
+                    array_column($response->json('facts.0.value.readings'),'measured_at'));
+            }
+
+            foreach ($retrievalQueries as $queries) {
+                $this->assertNotEmpty($queries);
+                $this->assertTrue(collect($queries)->contains(fn ($bindings) => in_array('2026-11-24 21:00:00',$bindings,true)
+                    && in_array('2026-11-25 07:00:00',$bindings,true)));
+                $this->assertFalse(collect($queries)->contains(fn ($bindings) => in_array('2026-11-25 21:00:00',$bindings,true)));
+            }
+            $this->assertSame('2026-11-25',$sent[0]['data']['context']['as_of']);
+            $this->assertSame('Asia/Aden',$sent[0]['data']['context']['timezone']);
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_legacy_statistics_reuses_turn_as_of_even_if_clock_advances_after_planning(): void
+    {
+        $turnAsOf='2026-11-25T07:00:00Z';
+        CarbonImmutable::setTestNow($turnAsOf);
+        try {
+            $actor=User::factory()->create();
+            $personal=PersonalProfile::query()->create(['user_id'=>$actor->id,'full_name'=>'Synthetic','date_of_birth'=>'1980-01-01','gender'=>'female','profile_completion_status'=>'complete']);
+            $patient=PatientProfile::query()->create(['personal_profile_id'=>$personal->id,'patient_number'=>'T'.str_pad((string)$actor->id,7,'0',STR_PAD_LEFT),'created_by_user_id'=>$actor->id]);
+            $this->actingAs($actor);
+            $access=Mockery::mock(PatientDataAccessContract::class);
+            $access->shouldReceive('allowsPatientSelfAccess')->with($actor,$patient->id)->andReturnTrue();
+            $this->app->instance(PatientDataAccessContract::class,$access);
+            foreach ([
+                ['2026-11-25 06:59:59','5.100',120],
+                ['2026-11-25 07:00:00','5.200',121],
+                ['2026-11-25 07:00:01','5.300',122],
+                ['2026-11-25 21:00:00','5.400',123],
+            ] as [$measuredAt,$glucose,$systolic]) {
+                $common=['patient_id'=>$patient->id,'recorded_by'=>$actor->id,'measured_at'=>$measuredAt,
+                    'measured_at_timezone'=>'UTC','timestamp_status'=>'resolved'];
+                BloodGlucoseReading::query()->forceCreate($common+['value'=>$glucose,'unit'=>'mmol/L','context'=>'random']);
+                BloodPressureReading::query()->forceCreate($common+['systolic'=>$systolic,'diastolic'=>80,'pulse'=>70,'unit'=>'mmHg']);
+            }
+
+            $retrievalQueries=[];
+            DB::listen(static function (QueryExecuted $query) use (&$retrievalQueries): void {
+                if ((str_contains($query->sql,'blood_glucose_readings') || str_contains($query->sql,'blood_pressure_readings'))
+                    && str_contains($query->sql,'measured_at')) {
+                    $retrievalQueries[]=['sql'=>$query->sql,'bindings'=>$query->bindings];
+                }
+            });
+            $sent=[];
+            Http::fake(function (Request $request) use (&$sent,$turnAsOf) {
+                $data=$request->data(); $url=parse_url($request->url(),PHP_URL_PATH);
+                $sent[]=['url'=>$url,'data'=>$data];
+                if ($url==='/api/v2/assistant/plan') {
+                    CarbonImmutable::setTestNow('2026-11-25T08:00:00Z');
+                    return Http::response($this->legacyPlan('statistics','blood_glucose'),200);
+                }
+                return Http::response([],500);
+            });
+
+            $this->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',[
+                'message'=>'ما متوسط السكر خلال هذا الأسبوع؟','timezone'=>'Asia/Aden',
+            ])->assertOk()->assertJsonPath('status','error')->assertJsonPath('error_category','unavailable');
+
+            $this->assertCount(2,$sent);
+            $this->assertSame('/api/v2/assistant/plan',$sent[0]['url']);
+            $this->assertSame('2026-11-25',$sent[0]['data']['context']['as_of']);
+            $this->assertSame('/api/v1/analytics',$sent[1]['url']);
+            $analytics=$sent[1]['data'];
+            $this->assertSame('2026-11-25T07:00:00.000000Z',$analytics['as_of']);
+            $this->assertSame('2026-11-25T07:00:00.000000Z',$analytics['analysis_period']['current_window']['end_utc']);
+            $this->assertSame(['2026-11-25T06:59:59.000000Z'],array_column($analytics['current_readings']['blood_glucose_readings'],'measured_at'));
+            $this->assertSame(['2026-11-25T06:59:59.000000Z'],array_column($analytics['current_readings']['blood_pressure_readings'],'measured_at'));
+            $this->assertCount(2,$retrievalQueries);
+            foreach ($retrievalQueries as $query) {
+                $this->assertStringContainsString('measured_at', $query['sql']);
+                $this->assertContains('2026-11-25 07:00:00', $query['bindings']);
+                $this->assertNotContains('2026-11-26 00:00:00', $query['bindings']);
+            }
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
     }
 
     private function legacyPlan(string $queryType, ?string $metric, ?string $start=null, ?string $end=null): array

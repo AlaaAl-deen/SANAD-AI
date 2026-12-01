@@ -191,18 +191,23 @@ final class AssistantServiceClient
                 || array_diff(['status','plan_type'], array_keys($data)) !== []) throw $this->invalidResponse();
             return $data;
         }
-        if (array_diff(array_keys($data), ['status','plan_type','query_type','metric','start_date','end_date','periods','operations']) !== []
+        if (array_diff(array_keys($data), ['status','plan_type','clarification_target','query_type','metric','start_date','end_date','periods','operations']) !== []
             || array_diff(['status','plan_type','query_type','metric','start_date','end_date','periods','operations'], array_keys($data)) !== []
             || ! is_array($data['periods']) || ! array_is_list($data['periods']) || count($data['periods']) > 4
             || ! is_array($data['operations']) || ! array_is_list($data['operations']) || count($data['operations']) > 8) throw $this->invalidResponse();
+        $clarificationTarget = $data['clarification_target'] ?? null;
+        if ($clarificationTarget !== null && ($data['status'] !== 'ambiguous' || $clarificationTarget !== 'period')) {
+            throw $this->invalidResponse();
+        }
         if ($data['status'] !== 'planned') {
             if ($data['plan_type'] !== null || $data['query_type'] !== null || $data['metric'] !== null
                 || $data['start_date'] !== null || $data['end_date'] !== null || $data['periods'] !== [] || $data['operations'] !== []) throw $this->invalidResponse();
-            return ['status'=>$data['status']];
+            return array_filter(['status'=>$data['status'],'clarification_target'=>$clarificationTarget], static fn ($value) => $value !== null);
         }
         if (! in_array($data['plan_type'],['legacy','analytics_operations'],true)) throw $this->invalidResponse();
         if ($data['plan_type']==='legacy' && ($data['periods']!==[] || $data['operations']!==[])) throw $this->invalidResponse();
         if ($data['plan_type']==='analytics_operations' && ($data['query_type']!==null || $data['metric']!==null || $data['start_date']!==null || $data['end_date']!==null)) throw $this->invalidResponse();
+        unset($data['clarification_target']);
         return $data;
     }
 

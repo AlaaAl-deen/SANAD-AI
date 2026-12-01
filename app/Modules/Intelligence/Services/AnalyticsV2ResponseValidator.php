@@ -77,6 +77,7 @@ final class AnalyticsV2ResponseValidator
                     $this->invalid();
                 }
                 $data = $this->validateData($entry['data'], $entry['operation'], $entry['metric'], $expectedPeriodIds, $sourceMap);
+                $this->validateStatusData($status, $entry['operation'], $data);
             }
             $mappedResults[] = [
                 'operation_id' => $id,
@@ -119,6 +120,43 @@ final class AnalyticsV2ResponseValidator
             $this->invalid();
         }
         return $data;
+    }
+
+    private function validateStatusData(string $status, string $operation, array $data): void
+    {
+        if ($status === 'no_data') {
+            if ($operation === 'aggregate') {
+                if ($data['reading_count'] !== 0) $this->invalid();
+                $stats = $data['glucose'] ?? $data['blood_pressure'];
+                if (isset($data['glucose'])) {
+                    foreach (['mean', 'minimum', 'maximum'] as $key) if ($stats[$key] !== null) $this->invalid();
+                } else {
+                    foreach (['systolic', 'diastolic', 'pulse'] as $component) {
+                        if ($stats[$component]['reading_count'] !== 0) $this->invalid();
+                        foreach (['mean', 'minimum', 'maximum'] as $key) if ($stats[$component][$key] !== null) $this->invalid();
+                    }
+                }
+            } elseif ($operation === 'extrema') {
+                if ($data['source_reading_count'] !== 0) $this->invalid();
+                $values = $data['blood_pressure'] ?? ['minimum'=>$data['glucose_minimum'],'maximum'=>$data['glucose_maximum']];
+                foreach ($values as $value) if ($value !== null) $this->invalid();
+            } elseif ($operation === 'comparison') {
+                if ($data['baseline']['reading_count'] > 0 && $data['comparison']['reading_count'] > 0) $this->invalid();
+                foreach (['blood_glucose_change','systolic_change','diastolic_change','pulse_change'] as $key) {
+                    if ($data[$key] !== null) $this->invalid();
+                }
+            } elseif ($operation === 'missing_days') {
+                if ($data['fully_missing_days'] !== []) $this->invalid();
+            }
+        }
+        if ($status === 'insufficient_data' && $operation === 'comparison') {
+            if ($data['baseline']['reading_count'] === 0 || $data['comparison']['reading_count'] === 0) $this->invalid();
+            $changes = array_filter([
+                $data['blood_glucose_change'], $data['systolic_change'],
+                $data['diastolic_change'], $data['pulse_change'],
+            ]);
+            if (! array_filter($changes, static fn (array $change): bool => $change['status'] === 'insufficient_data')) $this->invalid();
+        }
     }
 
     private function aggregate(mixed $value, string $metric, string $periodId): array
@@ -228,7 +266,13 @@ final class AnalyticsV2ResponseValidator
         $raw = (int) ($digits === '' ? '0' : $digits);
         $denominator = $unit === 'mg/dL' ? 100 * (10 ** $scale) : 10 ** $scale;
         $numerator = $unit === 'mg/dL' ? $raw * 555 : $raw * 100;
-        $cents = intdiv($numerator + intdiv($denominator, 2), $denominator);
+        $cents = intdiv($numerator, $denominator);
+        $remainder = $numerator % $denominator;
+        $twiceRemainder = $remainder * 2;
+        if ($twiceRemainder > $denominator
+            || ($twiceRemainder === $denominator && $cents % 2 !== 0)) {
+            $cents++;
+        }
 
         return intdiv($cents, 100).'.'.str_pad((string) ($cents % 100), 2, '0', STR_PAD_LEFT);
     }

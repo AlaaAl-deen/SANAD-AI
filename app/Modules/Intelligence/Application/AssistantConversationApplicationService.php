@@ -71,10 +71,13 @@ final class AssistantConversationApplicationService
         }
 
         if (($plan['status'] ?? null) === 'ambiguous') {
+            $clarification = ($plan['clarification_target'] ?? null) === 'period'
+                ? 'ما الفترة الزمنية التي تريد مراجعتها؟'
+                : 'ما الجانب الصحي الذي تريد تقييمه تحديدًا؟ يمكنك ذكر المؤشر أو القراءة المقصودة.';
             return $this->safeFailure(
                 $id,
                 'unsupported_input',
-                'هل ترغب في معلومات عامة عن هذا الموضوع، أم في تحليل قراءة صحية مسجلة؟ لا أستطيع الحكم على حالتك دون تقييم مناسب.',
+                $clarification,
             );
         }
         if (($plan['status'] ?? null) !== 'planned') {
@@ -150,10 +153,13 @@ final class AssistantConversationApplicationService
             return $this->safeFailure($id, 'unsupported_input', 'لا يدعم هذا السؤال نطاق تواريخ مخصصاً. أعد صياغته دون تحديد فترة.');
         }
 
-        $startDate = $query['start_date'] ?? $input['start_date'] ?? CarbonImmutable::now($zone)->subDays(6)->toDateString();
+        $startDate = $query['start_date'] ?? $input['start_date'] ?? $turnAsOf->setTimezone($zone)->subDays(6)->toDateString();
         $endDate = $query['end_date'] ?? $input['end_date'] ?? $asOf;
         $startUtc = CarbonImmutable::parse($startDate, $zone)->startOfDay()->utc();
         $endUtc = CarbonImmutable::parse($endDate, $zone)->addDay()->startOfDay()->utc();
+        if ($endDate === $asOf && $turnAsOf < $endUtc) {
+            $endUtc = $turnAsOf;
+        }
 
         try {
             $deadline->remainingSeconds();
@@ -181,7 +187,7 @@ final class AssistantConversationApplicationService
                     'start_date' => $startDate,
                     'end_date' => $endDate,
                     'include_comparison' => false,
-                ], $deadline);
+                ], $deadline, $turnAsOf);
                 $built = $this->summaryFacts->build($analytics);
                 $types = $query['metric'] === 'blood_pressure'
                     ? ['bp_reading_count', 'systolic', 'diastolic', 'pulse']
@@ -231,11 +237,16 @@ final class AssistantConversationApplicationService
             // immediately before any facts leave Laravel for Python.
             $deadline->remainingSeconds();
             $this->authorizeQuery($principal, $patientId, $queryType);
+            $responseContext = ['period' => 'custom', 'timezone' => $zoneName, 'as_of' => $asOf];
+            if ($queryType === 'statistics') {
+                $responseContext['start_date'] = $startDate;
+                $responseContext['end_date'] = $endDate;
+            }
             $response = $this->client->respond([
                 'request_id' => $id,
                 'request_type' => 'conversation',
                 'language' => 'ar',
-                'context' => ['period' => 'custom', 'timezone' => $zoneName, 'as_of' => $asOf],
+                'context' => $responseContext,
                 'intent' => 'direct_query',
                 'scope' => $this->scopeFor($queryType, $query['metric']),
                 'question' => $input['message'],

@@ -52,6 +52,7 @@ final class GeneralHealthEducationFlowTest extends TestCase
 
         $response->assertOk()->assertJsonPath('status', 'completed')
             ->assertJsonPath('facts', [])->assertJsonPath('referenced_fact_ids', [])
+            ->assertJsonMissingPath('conversation_context')
             ->assertJsonPath('explanation', 'ضغط الدم هو قوة دفع الدم على جدران الشرايين.');
         $this->assertSame([], $healthQueries);
         Http::assertSentCount(2);
@@ -133,9 +134,60 @@ final class GeneralHealthEducationFlowTest extends TestCase
 
         $response->assertOk()->assertJsonPath('status', 'error')
             ->assertJsonPath('error_category', 'unsupported_input')
-            ->assertJsonPath('message', 'هل ترغب في معلومات عامة عن هذا الموضوع، أم في تحليل قراءة صحية مسجلة؟ لا أستطيع الحكم على حالتك دون تقييم مناسب.');
+            ->assertJsonPath('message', 'ما الجانب الصحي الذي تريد تقييمه تحديدًا؟ يمكنك ذكر المؤشر أو القراءة المقصودة.');
         $this->assertSame([], $healthQueries);
         Http::assertSentCount(1);
+    }
+
+    public function test_broad_ambiguous_health_question_clarifies_before_retrieval_or_response_generation(): void
+    {
+        $this->actingAs($this->completeUser());
+        Http::fake(['*assistant/plan' => Http::response($this->ambiguousPlan(), 200)]);
+        $healthQueries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
+            if (str_contains($query->sql, 'blood_pressure_readings') || str_contains($query->sql, 'blood_glucose_readings')) {
+                $healthQueries[] = $query->sql;
+            }
+        });
+
+        $response = $this->postJson($this->url(), ['message' => 'هل تحسنت صحتي؟']);
+
+        $response->assertOk()->assertJsonPath('status', 'error')
+            ->assertJsonPath('error_category', 'unsupported_input')
+            ->assertJsonPath('message', 'ما الجانب الصحي الذي تريد تقييمه تحديدًا؟ يمكنك ذكر المؤشر أو القراءة المقصودة.')
+            ->assertJsonPath('facts', [])->assertJsonPath('referenced_fact_ids', [])
+            ->assertJsonMissingPath('conversation_context');
+        $this->assertSame([], $healthQueries, 'Ambiguous questions must not query health readings.');
+        Http::assertSentCount(1);
+        Http::assertSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v2/assistant/plan')
+            && ! array_key_exists('patient_id', $request->data())
+            && ! array_key_exists('patient_profile_id', $request->data())
+            && ! array_key_exists('facts', $request->data()));
+        Http::assertNotSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant')
+            || str_contains($request->url(), '/analytics'));
+    }
+
+    public function test_explicit_metric_with_missing_period_asks_for_period_only_before_retrieval(): void
+    {
+        $this->actingAs($this->completeUser());
+        Http::fake(['*assistant/plan' => Http::response($this->ambiguousPlan('period'), 200)]);
+        $healthQueries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
+            if (str_contains($query->sql, 'blood_pressure_readings') || str_contains($query->sql, 'blood_glucose_readings')) {
+                $healthQueries[] = $query->sql;
+            }
+        });
+
+        $response = $this->postJson($this->url(), ['message' => 'كم أعلى قيمة لسكر الدم؟']);
+
+        $response->assertOk()->assertJsonPath('status', 'error')
+            ->assertJsonPath('error_category', 'unsupported_input')
+            ->assertJsonPath('message', 'ما الفترة الزمنية التي تريد مراجعتها؟')
+            ->assertJsonPath('facts', [])->assertJsonPath('referenced_fact_ids', []);
+        $this->assertSame([], $healthQueries);
+        Http::assertSentCount(1);
+        Http::assertNotSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant')
+            || str_contains($request->url(), '/analytics'));
     }
 
     public function test_existing_patient_profile_authorization_still_blocks_before_planning(): void
@@ -164,9 +216,10 @@ final class GeneralHealthEducationFlowTest extends TestCase
         });
     }
 
-    private function ambiguousPlan(): array
+    private function ambiguousPlan(?string $clarificationTarget = null): array
     {
-        return ['status'=>'ambiguous','plan_type'=>null,'query_type'=>null,'metric'=>null,'start_date'=>null,'end_date'=>null,'periods'=>[],'operations'=>[]];
+        return ['status'=>'ambiguous','plan_type'=>null,'query_type'=>null,'metric'=>null,'start_date'=>null,'end_date'=>null,'periods'=>[],'operations'=>[],
+            ...($clarificationTarget === null ? [] : ['clarification_target'=>$clarificationTarget])];
     }
 
     private function completeUser(): User

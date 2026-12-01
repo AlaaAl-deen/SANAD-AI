@@ -1,4 +1,5 @@
 from copy import deepcopy
+import json
 from datetime import date
 
 import pytest
@@ -7,6 +8,7 @@ from pydantic import ValidationError
 from app.analytics import v2_service
 from app.analytics.v2_service import calculate_analytics_v2
 from app.schemas.analytics_v2_request import AnalyticsV2Request
+from app.schemas.analytics_v2_response import AnalyticsV2Response, OperationResultOutput
 
 REQUEST_ID = "b645fbe5-093d-4aab-ae4b-d680035f12ac"
 
@@ -195,7 +197,8 @@ def test_partial_boundary_days_are_not_classified_as_fully_missing():
         {"operation_id": "op_missing", "operation": "missing_days", "metric": "blood_glucose", "period_id": "p_current", "reading_set_id": "r_current"}
     ]
     result = calculate_analytics_v2(AnalyticsV2Request.model_validate(payload)).results[0]
-    assert result.data.fully_missing_days == [date(2026, 11, 21)]
+    assert result.status == "no_data"
+    assert result.data.fully_missing_days == []
     assert result.data.partial_coverage_days == [date(2026, 11, 20), date(2026, 11, 22)]
 
 
@@ -391,6 +394,30 @@ def test_overall_status_is_failed_only_when_every_operation_fails(monkeypatch):
     assert all(result.status == "failed" for result in response.results)
 
 
+def test_response_schema_rejects_contradictory_data_status_but_accepts_empty_missing_days():
+    response = calculate_analytics_v2(AnalyticsV2Request.model_validate(valid_request()))
+    payload = response.model_dump(mode="json")
+
+    contradictory_no_data = deepcopy(payload)
+    contradictory_no_data["results"][0]["status"] = "no_data"
+    with pytest.raises(ValidationError):
+        AnalyticsV2Response.model_validate_json(json.dumps(contradictory_no_data))
+
+    contradictory_insufficient = calculate_analytics_v2(
+        AnalyticsV2Request.model_validate(comparison_request())
+    ).model_dump(mode="json")
+    contradictory_insufficient["results"][0]["status"] = "insufficient_data"
+    with pytest.raises(ValidationError):
+        AnalyticsV2Response.model_validate_json(json.dumps(contradictory_insufficient))
+
+    empty_missing_days = deepcopy(payload)
+    empty_missing_days["results"][3]["data"]["fully_missing_days"] = []
+    empty_missing_days["results"][3]["data"]["partial_coverage_days"] = []
+    validated = AnalyticsV2Response.model_validate_json(json.dumps(empty_missing_days))
+    assert validated.results[3].status == "completed"
+    assert validated.results[3].data.fully_missing_days == []
+
+
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
@@ -480,10 +507,31 @@ def _current_month_missing_request(readings):
     return payload
 
 
-def test_month_missing_days_empty_month_marks_only_full_days_missing_and_current_day_partial():
-    result = calculate_analytics_v2(AnalyticsV2Request.model_validate(_current_month_missing_request([]))).results[0]
-    assert result.status == "partial"
-    assert result.data.fully_missing_days == [date(2026, 11, day) for day in range(1, 15)]
+def test_month_missing_days_empty_month_is_no_data_and_does_not_claim_no_missing_days():
+    response = calculate_analytics_v2(AnalyticsV2Request.model_validate(_current_month_missing_request([])))
+    result = response.results[0]
+    assert response.status == "completed"
+    assert result.status == "no_data"
+    assert result.data.fully_missing_days == []
+    assert result.data.partial_coverage_days == [date(2026, 11, 15)]
+
+    malformed = result.model_dump(mode="python")
+    malformed["data"]["fully_missing_days"] = [date(2026, 11, 1)]
+    with pytest.raises(ValidationError, match="cannot classify complete days as missing"):
+        OperationResultOutput.model_validate(malformed)
+
+
+def test_empty_period_containing_only_the_current_incomplete_day_is_no_data_not_missing_day():
+    payload = _current_month_missing_request([])
+    payload["periods"][0]["window"] = {
+        "start_utc": "2026-11-14T21:00:00Z", "end_utc": "2026-11-15T21:00:00Z",
+    }
+    payload["periods"][0]["period_id"] = "glucose_current_month"
+    payload["reading_sets"][0]["period_id"] = "glucose_current_month"
+    payload["operations"][0]["period_id"] = "glucose_current_month"
+    result = calculate_analytics_v2(AnalyticsV2Request.model_validate(payload)).results[0]
+    assert result.status == "no_data"
+    assert result.data.fully_missing_days == []
     assert result.data.partial_coverage_days == [date(2026, 11, 15)]
 
 
@@ -498,6 +546,29 @@ def test_month_missing_days_readings_remove_full_days_and_as_of_boundary_remains
     assert result.status == "partial"
     assert result.data.fully_missing_days == [date(2026, 11, day) for day in range(2, 14)]
     assert result.data.partial_coverage_days == [date(2026, 11, 15)]
+
+
+def test_month_missing_days_with_readings_on_every_completed_date_can_have_zero_missing_days():
+    readings = [glucose(f"2026-10-{day:02d}T21:30:00Z", "5.20", 500 + day) for day in range(31, 32)]
+    readings.extend(glucose(f"2026-11-{day:02d}T08:00:00Z", "5.20", 510 + day) for day in range(1, 15))
+    readings.append(glucose("2026-11-15T08:00:00Z", "5.20", 600))
+    result = calculate_analytics_v2(AnalyticsV2Request.model_validate(_current_month_missing_request(readings))).results[0]
+    assert result.status == "partial"
+    assert result.data.fully_missing_days == []
+    assert result.data.partial_coverage_days == [date(2026, 11, 15)]
+
+
+def test_glucose_extrema_with_one_reading_preserves_valid_equal_minimum_and_maximum():
+    payload = valid_request()
+    payload["reading_sets"][0]["blood_glucose_readings"] = [glucose("2026-11-22T08:00:00Z", "5.20", 701)]
+    payload["operations"] = [
+        {"operation_id": "op_ext", "operation": "extrema", "metric": "blood_glucose", "period_id": "p_current", "reading_set_id": "r_current"}
+    ]
+    result = calculate_analytics_v2(AnalyticsV2Request.model_validate(payload)).results[0]
+    assert result.status == "completed"
+    assert result.data.source_reading_count == 1
+    assert result.data.glucose_minimum.value == "5.20"
+    assert result.data.glucose_maximum.value == "5.20"
 
 
 def test_readings_after_as_of_are_rejected_instead_of_silently_counted_or_ignored():

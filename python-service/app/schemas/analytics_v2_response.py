@@ -273,6 +273,50 @@ class OperationResultOutput(StrictOutput):
             data_period_ids = [self.data.period_id]
         if period_ids != data_period_ids:
             raise ValueError("operation result period identities do not match its data")
+        if self.status == "no_data":
+            if isinstance(self.data, AggregateData):
+                if self.data.reading_count != 0:
+                    raise ValueError("no_data aggregate must have zero readings")
+                stats = self.data.glucose if self.metric == "blood_glucose" else self.data.blood_pressure
+                if self.metric == "blood_glucose":
+                    if any(getattr(stats, field) is not None for field in ("mean", "minimum", "maximum")):
+                        raise ValueError("no_data aggregate cannot contain statistics")
+                elif any(
+                    getattr(getattr(stats, component), field) is not None
+                    for component in ("systolic", "diastolic", "pulse")
+                    for field in ("mean", "minimum", "maximum")
+                ):
+                    raise ValueError("no_data aggregate cannot contain statistics")
+            elif isinstance(self.data, ExtremaData):
+                if self.data.source_reading_count != 0:
+                    raise ValueError("no_data extrema must have zero readings")
+                if self.metric == "blood_glucose":
+                    if self.data.glucose_minimum is not None or self.data.glucose_maximum is not None:
+                        raise ValueError("no_data extrema cannot contain values")
+                elif any(getattr(self.data.blood_pressure, field) is not None for field in (
+                    "systolic_minimum", "systolic_maximum", "diastolic_minimum", "diastolic_maximum",
+                    "pulse_minimum", "pulse_maximum",
+                )):
+                    raise ValueError("no_data extrema cannot contain values")
+            elif isinstance(self.data, ComparisonData):
+                if self.data.baseline.reading_count > 0 and self.data.comparison.reading_count > 0:
+                    raise ValueError("no_data comparison requires an empty period")
+                if any(getattr(self.data, field) is not None for field in (
+                    "blood_glucose_change", "systolic_change", "diastolic_change", "pulse_change",
+                )):
+                    raise ValueError("no_data comparison cannot contain changes")
+            elif isinstance(self.data, MissingDaysData):
+                if self.data.fully_missing_days:
+                    raise ValueError("no_data missing_days cannot classify complete days as missing")
+        if self.status == "insufficient_data" and isinstance(self.data, ComparisonData):
+            changes = (
+                [self.data.blood_glucose_change]
+                if self.metric == "blood_glucose"
+                else [self.data.systolic_change, self.data.diastolic_change, self.data.pulse_change]
+            )
+            if (self.data.baseline.reading_count == 0 or self.data.comparison.reading_count == 0
+                    or not any(change is not None and change.status == "insufficient_data" for change in changes)):
+                raise ValueError("insufficient_data comparison contradicts its data")
         return self
 
 
