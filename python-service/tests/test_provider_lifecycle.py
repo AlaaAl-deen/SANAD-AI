@@ -1,5 +1,7 @@
-import importlib
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -34,20 +36,28 @@ class FakeProvider:
         self.close_count += 1
 
 
-def test_importing_factory_does_not_import_gemini_sdk(monkeypatch):
-    original_import = __import__
+def test_importing_factory_does_not_import_gemini_sdk():
+    repository_root = Path(__file__).resolve().parents[1]
+    script = "\n".join(
+        (
+            "import importlib",
+            "import sys",
+            "factory_module = importlib.import_module('app.providers.factory')",
+            "importlib.reload(factory_module)",
+            "if any(name == 'google.genai' or name.startswith('google.genai.') for name in sys.modules):",
+            "    raise SystemExit('factory import loaded the Gemini SDK')",
+        )
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repository_root,
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
-    def guarded_import(name, *args, **kwargs):
-        if name == "google" or name.startswith("google.genai"):
-            raise AssertionError("factory import must not load Gemini SDK")
-        return original_import(name, *args, **kwargs)
-
-    monkeypatch.setattr("builtins.__import__", guarded_import)
-    factory_module = importlib.import_module("app.providers.factory")
-    importlib.reload(factory_module)
-
-    assert callable(factory_module.create_provider)
-    assert "google.genai" not in sys.modules
+    assert result.returncode == 0, result.stderr
 
 
 def test_factory_registers_gemini_without_constructing_sdk_client(monkeypatch):
@@ -61,13 +71,23 @@ def test_factory_registers_gemini_without_constructing_sdk_client(monkeypatch):
         return fake
 
     monkeypatch.setattr(gemini_provider, "GeminiProvider", construct)
+    sdk_modules_before = {
+        name
+        for name in sys.modules
+        if name == "google.genai" or name.startswith("google.genai.")
+    }
 
     provider = create_provider(enabled_settings())
 
     assert provider is fake
     assert len(calls) == 1
     assert calls[0].ai_provider == "gemini"
-    assert "google.genai" not in sys.modules
+    sdk_modules_after = {
+        name
+        for name in sys.modules
+        if name == "google.genai" or name.startswith("google.genai.")
+    }
+    assert sdk_modules_after == sdk_modules_before
 
 
 def test_factory_does_not_construct_gemini_when_disabled(monkeypatch):

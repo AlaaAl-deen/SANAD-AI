@@ -21,6 +21,7 @@ from app.assistant.planner import (
 from app.assistant.schemas import AssistantFact, AssistantPlanRequest, AssistantTurnPlan
 from app.assistant.conversational_handler import standalone_social_reply
 from app.assistant.understanding_bridge import ArabicUnderstandingBridge, ConservativeMappingValidator
+from app.providers.diagnostics import current_generation_context
 
 
 def _valid_plan():
@@ -36,6 +37,38 @@ def test_turn_plan_accepts_bounded_analytics_operation_variant():
     result=AssistantTurnPlan.model_validate(_valid_plan())
     assert result.plan_type == "analytics_operations"
     assert len(result.operations) == 1
+
+
+@pytest.mark.anyio
+async def test_planner_tags_provider_generation_with_planning_operation_and_request_correlation():
+    from hashlib import sha256
+    from app.providers.base import ProviderResult
+
+    request_id = "123e4567-e89b-42d3-a456-426614174000"
+
+    class ContextCapturingProvider:
+        def __init__(self):
+            self.contexts = []
+
+        async def generate(self, provider_request):
+            self.contexts.append(current_generation_context())
+            return ProviderResult(
+                content={"status": "unsupported", "query_type": None, "metric": None,
+                         "start_date": None, "end_date": None},
+                provider="fake", model="test-model",
+            )
+
+    provider = ContextCapturingProvider()
+    request = AssistantPlanRequest.model_validate({
+        "request_id": request_id,
+        "question": "synthetic unsupported planning request",
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+
+    result = await AssistantPlanner(provider, enabled=True).plan(request)
+
+    assert result.status == "unsupported"
+    assert provider.contexts == [("planning", sha256(request_id.encode()).hexdigest()[:16])]
 
 
 @pytest.mark.parametrize(("message", "expected"), [

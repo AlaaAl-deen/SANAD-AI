@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from app.providers.gemini_provider import (
     _safe_base_url_is_default,
     _safe_provider_error_reason,
 )
+from app.providers.diagnostics import generation_context
 
 
 class FakeModels:
@@ -338,6 +340,181 @@ async def test_timeout_maps_to_retryable_timeout_error():
 
     assert raised.value.category is ProviderErrorCategory.TIMEOUT
     assert raised.value.retryable is True
+
+
+def _generation_diagnostic(caplog):
+    record = next(
+        record for record in caplog.records
+        if "gemini.generation.diagnostic" in record.getMessage()
+    )
+    prefix = "gemini.generation.diagnostic "
+    return json.loads(record.getMessage()[len(prefix):]), record.getMessage()
+
+
+@pytest.mark.anyio
+async def test_generation_diagnostic_records_success_duration_operation_and_opaque_correlation(caplog):
+    request_id = "123e4567-e89b-42d3-a456-426614174000"
+    provider = GeminiProvider(make_settings(), client=FakeClient(response=response("synthetic-answer")))
+
+    with caplog.at_level(logging.INFO, logger="sanad_ai"):
+        with generation_context("final_response_generation", request_id):
+            result = await provider.generate(request())
+
+    data, message = _generation_diagnostic(caplog)
+    assert result.content == "synthetic-answer"
+    assert data["operation"] == "final_response_generation"
+    assert data["duration_ms"] >= 0
+    assert data["outcome"] == "success"
+    assert data["exception_class"] is None
+    assert data["correlation_id"] == hashlib.sha256(request_id.encode()).hexdigest()[:16]
+    assert data["provider_error_category"] is None
+    assert data["timeout_source"] == "not_applicable"
+    assert data["failure_source"] == "not_applicable"
+    assert "synthetic-answer" not in message
+    assert "synthetic indicator" not in message
+
+
+@pytest.mark.anyio
+async def test_generation_diagnostic_distinguishes_application_timeout(caplog):
+    class SlowModels(FakeModels):
+        async def generate_content(self, **kwargs):
+            await asyncio.sleep(1)
+
+    provider = GeminiProvider(make_settings(timeout=0.01), client=SimpleNamespace(models=SlowModels()))
+    question_marker = "synthetic-personal-question-marker"
+
+    with caplog.at_level(logging.WARNING, logger="sanad_ai"):
+        with generation_context("planning", "123e4567-e89b-42d3-a456-426614174000"):
+            with pytest.raises(ProviderError) as raised:
+                await provider.generate(ProviderRequest(
+                    system_instruction="synthetic instruction",
+                    task_input=question_marker,
+                ))
+
+    data, message = _generation_diagnostic(caplog)
+    assert raised.value.category is ProviderErrorCategory.TIMEOUT
+    assert data["operation"] == "planning"
+    assert data["outcome"] == "timeout"
+    assert data["exception_class"] == "TimeoutError"
+    assert data["timeout_source"] == "application_timeout"
+    assert data["provider_error_category"] == "timeout"
+    assert data["failure_source"] == "application_timeout"
+    assert question_marker not in message
+    assert "synthetic instruction" not in message
+
+
+@pytest.mark.anyio
+async def test_generation_diagnostic_identifies_sdk_transport_timeout_without_message_leakage(caplog):
+    import httpx
+
+    raw_message = "synthetic patient marker and synthetic api key"
+    provider = GeminiProvider(make_settings(), client=FakeClient(error=httpx.ReadTimeout(raw_message)))
+
+    with caplog.at_level(logging.WARNING, logger="sanad_ai"):
+        with generation_context("final_response_generation", "123e4567-e89b-42d3-a456-426614174000"):
+            with pytest.raises(ProviderError) as raised:
+                await provider.generate(request())
+
+    data, message = _generation_diagnostic(caplog)
+    assert raised.value.category is ProviderErrorCategory.TIMEOUT
+    assert data["outcome"] == "timeout"
+    assert data["exception_class"] == "ReadTimeout"
+    assert data["timeout_source"] == "sdk_transport_timeout"
+    assert data["provider_error_category"] == "timeout"
+    assert data["failure_source"] == "sdk_transport_timeout"
+    assert raw_message not in message
+    assert "synthetic indicator" not in message
+
+
+@pytest.mark.anyio
+async def test_connection_timeout_identifies_connection_phase_and_sdk_timeout_source(caplog):
+    import httpx
+
+    provider = GeminiProvider(
+        make_settings(), client=FakeClient(error=httpx.ConnectTimeout("synthetic connection detail")),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="sanad_ai"):
+        with pytest.raises(ProviderError):
+            await provider.generate(request())
+
+    data, message = _generation_diagnostic(caplog)
+    assert data["outcome"] == "timeout"
+    assert data["exception_class"] == "ConnectTimeout"
+    assert data["timeout_source"] == "sdk_transport_timeout"
+    assert data["failure_source"] == "connection_establishment"
+    assert "synthetic connection detail" not in message
+
+
+@pytest.mark.anyio
+async def test_unexpired_wrapper_does_not_guess_sdk_timeout_source(caplog):
+    raw_message = "synthetic internal detail with patient marker"
+    provider = GeminiProvider(make_settings(timeout=1), client=FakeClient(error=TimeoutError(raw_message)))
+
+    with caplog.at_level(logging.WARNING, logger="sanad_ai"):
+        with pytest.raises(ProviderError):
+            await provider.generate(request())
+
+    data, message = _generation_diagnostic(caplog)
+    assert data["outcome"] == "timeout"
+    assert data["exception_class"] == "TimeoutError"
+    assert data["timeout_source"] == "unknown"
+    assert data["failure_source"] == "unknown"
+    assert raw_message not in message
+
+
+@pytest.mark.anyio
+async def test_unknown_provider_exception_logs_safe_class_and_category_only(caplog):
+    raw_message = "secret-key patient-reading synthetic marker"
+    provider = GeminiProvider(make_settings(), client=FakeClient(error=RuntimeError(raw_message)))
+
+    with caplog.at_level(logging.WARNING, logger="sanad_ai"):
+        with pytest.raises(ProviderError) as raised:
+            await provider.generate(request())
+
+    data, message = _generation_diagnostic(caplog)
+    assert raised.value.category is ProviderErrorCategory.UNKNOWN
+    assert data["outcome"] == "provider_error"
+    assert data["exception_class"] == "RuntimeError"
+    assert data["provider_error_category"] == "unknown"
+    assert data["failure_source"] == "unknown"
+    for marker in (raw_message, "secret-key", "synthetic indicator"):
+        assert marker not in message
+
+
+@pytest.mark.anyio
+async def test_generation_diagnostic_classifies_connection_failure_without_details(caplog):
+    import httpx
+
+    raw_message = "synthetic connection detail with secret marker"
+    provider = GeminiProvider(make_settings(), client=FakeClient(error=httpx.ConnectError(raw_message)))
+
+    with caplog.at_level(logging.WARNING, logger="sanad_ai"):
+        with pytest.raises(ProviderError) as raised:
+            await provider.generate(request())
+
+    data, message = _generation_diagnostic(caplog)
+    assert raised.value.category is ProviderErrorCategory.UNAVAILABLE
+    assert data["outcome"] == "provider_error"
+    assert data["exception_class"] == "ConnectError"
+    assert data["failure_source"] == "connection_establishment"
+    assert raw_message not in message
+
+
+@pytest.mark.anyio
+async def test_generation_diagnostic_identifies_provider_http_timeout_response(caplog):
+    provider = GeminiProvider(make_settings(), client=FakeClient(error=ServerError(504)))
+
+    with caplog.at_level(logging.WARNING, logger="sanad_ai"):
+        with pytest.raises(ProviderError) as raised:
+            await provider.generate(request())
+
+    data, message = _generation_diagnostic(caplog)
+    assert raised.value.category is ProviderErrorCategory.TIMEOUT
+    assert data["timeout_source"] == "provider_http_response"
+    assert data["failure_source"] == "provider_http_response"
+    assert data["provider_http_status"] == 504
+    assert "raw server response" not in message
 
 
 @pytest.mark.parametrize("text", [None, "", "   "])

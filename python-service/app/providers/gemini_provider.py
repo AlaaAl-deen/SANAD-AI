@@ -22,6 +22,7 @@ from app.providers.base import (
     TextGenerationProvider,
     TokenUsage,
 )
+from app.providers.diagnostics import current_generation_context
 
 _SCHEMA_KEYWORDS = {
     "$schema",
@@ -117,14 +118,27 @@ class GeminiProvider(TextGenerationProvider):
             config["response_json_schema"] = request.output_schema
 
         started = time.perf_counter()
+        timeout_scope = asyncio.timeout(self._settings.ai_timeout_seconds)
         try:
-            async with asyncio.timeout(self._settings.ai_timeout_seconds):
+            async with timeout_scope:
                 response = await self._client.models.generate_content(
                     model=self._settings.gemini_model,
                     contents=request.task_input,
                     config=config,
                 )
         except TimeoutError as exc:
+            application_timeout = timeout_scope.expired()
+            timeout_source = (
+                "application_timeout" if application_timeout
+                else "sdk_transport_timeout" if _is_sdk_transport_error(exc, "timeout")
+                else "unknown"
+            )
+            failure_source = _diagnostic_failure_source(exc, application_timeout=application_timeout)
+            _log_generation_diagnostic(
+                outcome="timeout", duration_ms=_elapsed_ms(started),
+                error=exc, error_category=ProviderErrorCategory.TIMEOUT,
+                failure_source=failure_source, timeout_source=timeout_source,
+            )
             _log_sdk_failure(self._sdk_client, exc, None)
             raise ProviderError(ProviderErrorCategory.TIMEOUT, retryable=True) from None
         except asyncio.CancelledError:
@@ -132,6 +146,15 @@ class GeminiProvider(TextGenerationProvider):
             # for the in-flight SDK coroutine rather than detaching a task.
             raise
         except (TypeError, ValueError) as exc:
+            category = (
+                ProviderErrorCategory.UNSUPPORTED_CAPABILITY
+                if request.output_schema is not None else ProviderErrorCategory.UNKNOWN
+            )
+            _log_generation_diagnostic(
+                outcome="provider_error", duration_ms=_elapsed_ms(started),
+                error=exc, error_category=category,
+                failure_source=_diagnostic_failure_source(exc),
+            )
             _log_sdk_failure(self._sdk_client, exc, None)
             if request.output_schema is not None:
                 raise ProviderError(ProviderErrorCategory.UNSUPPORTED_CAPABILITY) from None
@@ -140,11 +163,30 @@ class GeminiProvider(TextGenerationProvider):
             category, retryable = _normalize_sdk_error(exc, has_schema=request.output_schema is not None)
             normalized = ProviderError(category, retryable=retryable)
             status = _safe_sdk_http_status(exc)
+            failure_source = _diagnostic_failure_source(exc, provider_http_status=status)
+            timeout_source = "not_applicable"
+            if category is ProviderErrorCategory.TIMEOUT:
+                if status in {408, 504}:
+                    timeout_source = "provider_http_response"
+                elif _is_sdk_transport_error(exc, "timeout"):
+                    timeout_source = "sdk_transport_timeout"
+                else:
+                    timeout_source = "unknown"
+            _log_generation_diagnostic(
+                outcome="timeout" if category is ProviderErrorCategory.TIMEOUT else "provider_error",
+                duration_ms=_elapsed_ms(started), error=exc, error_category=category,
+                timeout_source=timeout_source, failure_source=failure_source,
+                provider_http_status=status,
+            )
             _log_sdk_failure(self._sdk_client, exc, status)
             if status is not None:
                 # Diagnostic metadata only; do not attach the SDK error itself.
                 normalized.http_status = status
             raise normalized from None
+
+        _log_generation_diagnostic(
+            outcome="success", duration_ms=_elapsed_ms(started),
+        )
 
         try:
             text = getattr(response, "text", None)
@@ -250,6 +292,72 @@ def _safe_attribute(value: Any, name: str) -> Any:
         return getattr(value, name, _MISSING)
     except Exception:
         return _MISSING
+
+
+def _elapsed_ms(started: float) -> int:
+    return max(0, round((time.perf_counter() - started) * 1000))
+
+
+def _safe_exception_class(error: Exception | None) -> str | None:
+    if error is None:
+        return None
+    name = type(error).__name__
+    return name if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", name) else "unknown"
+
+
+def _diagnostic_failure_source(
+    error: Exception | None,
+    *,
+    application_timeout: bool = False,
+    provider_http_status: int | None = None,
+) -> str:
+    """Classify only sources evidenced by the wrapper, exception type, or HTTP status."""
+    if application_timeout:
+        return "application_timeout"
+    if provider_http_status is not None:
+        return "provider_http_response"
+    if error is None:
+        return "not_applicable"
+    names = {cls.__name__ for cls in type(error).__mro__}
+    if names & {"ConnectTimeout", "ConnectError", "ClientConnectorError"}:
+        return "connection_establishment"
+    if names & {"ClientOSError", "ServerDisconnectedError", "ReadError", "WriteError", "NetworkError"}:
+        return "network_transport"
+    if _is_sdk_transport_error(error, "timeout"):
+        return "sdk_transport_timeout"
+    return "unknown"
+
+
+def _log_generation_diagnostic(
+    *,
+    outcome: str,
+    duration_ms: int,
+    error: Exception | None = None,
+    error_category: ProviderErrorCategory | None = None,
+    timeout_source: str = "not_applicable",
+    failure_source: str = "not_applicable",
+    provider_http_status: int | None = None,
+) -> None:
+    """Log only fixed operational metadata, never request or exception text."""
+    try:
+        operation, correlation_id = current_generation_context()
+        metadata = {
+            "event": "gemini.generation.diagnostic",
+            "operation": operation,
+            "duration_ms": duration_ms,
+            "outcome": outcome,
+            "exception_class": _safe_exception_class(error),
+            "correlation_id": correlation_id,
+            "provider_error_category": error_category.value if error_category is not None else None,
+            "timeout_source": timeout_source,
+            "failure_source": failure_source,
+            "provider_http_status": provider_http_status,
+        }
+        level = logging.INFO if outcome == "success" else logging.WARNING
+        _logger.log(level, "gemini.generation.diagnostic %s", json.dumps(metadata, separators=(",", ":")))
+    except Exception:
+        # Diagnostics must never change provider behavior.
+        pass
 
 
 def _safe_backend_type(sdk_client: Any | None) -> str:

@@ -29,6 +29,7 @@ from app.providers.base import (
     ProviderRequest,
     ProviderResult,
 )
+from app.providers.diagnostics import current_generation_context
 
 
 REQUEST_ID = "123e4567-e89b-42d3-a456-426614174000"
@@ -375,6 +376,39 @@ def test_valid_summary_and_detailed_explanation_requests():
     assert isinstance(summary, SummaryRequest)
     assert isinstance(detail, DetailedExplanationRequest)
     assert detail.scope.value == "trends"
+
+
+@pytest.mark.anyio
+async def test_final_response_generation_is_tagged_with_operation_and_request_correlation():
+    request_id = REQUEST_ID
+
+    class ContextCapturingProvider:
+        def __init__(self):
+            self.contexts = []
+
+        async def generate(self, provider_request):
+            self.contexts.append(current_generation_context())
+            return ProviderResult(
+                content={
+                    "explanation": "ضغط الدم هو قوة دفع الدم على جدران الشرايين.",
+                },
+                provider="fake", model="test-model",
+            )
+
+    provider = ContextCapturingProvider()
+    assistant_request = EducationRequest(
+        request_id=request_id,
+        request_type="education",
+        question="ما معنى ضغط الدم؟",
+        facts=[],
+    )
+    response = await AssistantService(provider, enabled=True).respond(assistant_request)
+
+    assert response.status is AssistantStatus.COMPLETED
+    assert provider.contexts == [(
+        "final_response_generation",
+        hashlib.sha256(request_id.encode()).hexdigest()[:16],
+    )]
 
 
 def test_seven_day_glucose_average_answer_preserves_fact_value_unit_period_and_as_of_cutoff():

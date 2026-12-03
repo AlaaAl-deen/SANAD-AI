@@ -45,6 +45,7 @@ from app.providers.base import (
     ProviderResult,
     TextGenerationProvider,
 )
+from app.providers.diagnostics import generation_context
 
 logger = logging.getLogger("sanad_ai")
 _LEGACY_ANALYTICS_FACT_KINDS = frozenset({"count", "statistic", "trend", "comparison", "quality"})
@@ -106,7 +107,8 @@ class AssistantService:
             return self._finish(request, self._error(request, AssistantErrorCategory.UNAVAILABLE))
 
         try:
-            provider_result = await self._provider.generate(build_provider_request(request))
+            with generation_context("final_response_generation", request.request_id):
+                provider_result = await self._provider.generate(build_provider_request(request))
         except ProviderError as exc:
             provider_error_category = exc.category
             status = getattr(exc, "http_status", None)
@@ -419,7 +421,8 @@ class AssistantService:
         if self._provider is None:
             return self._finish(request, self._education_error(request, AssistantErrorCategory.UNAVAILABLE))
         try:
-            result = await self._provider.generate(build_education_provider_request(request))
+            with generation_context("final_response_generation", request.request_id):
+                result = await self._provider.generate(build_education_provider_request(request))
         except ProviderError as exc:
             return self._finish(request, self._education_error(request, self._map_provider_error(exc.category)))
         except Exception:

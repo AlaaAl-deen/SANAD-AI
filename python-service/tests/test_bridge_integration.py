@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from hashlib import sha256
 
 import pytest
 
@@ -11,6 +12,7 @@ from app.assistant.understanding_bridge import (
     privacy_eligibility,
 )
 from app.providers.base import ProviderError, ProviderErrorCategory, ProviderRequest
+from app.providers.diagnostics import current_generation_context
 
 
 MESSAGE = "ما الفرق بين مرض السكري من النوع الأول والنوع الثاني؟"
@@ -19,10 +21,11 @@ NORMALIZED = "ما الفرق بين السكري من النوع الأول و�
 
 class FakeProvider:
     def __init__(self, content=None, error=None):
-        self.content, self.error, self.calls = content, error, []
+        self.content, self.error, self.calls, self.contexts = content, error, [], []
 
     async def generate(self, request: ProviderRequest):
         self.calls.append(request)
+        self.contexts.append(current_generation_context())
         if self.error:
             raise self.error
         return SimpleNamespace(content=self.content)
@@ -224,6 +227,9 @@ async def test_real_bridge_and_plan_turn_accept_exact_normalized_education_mappi
     assert plan.query_type is None and plan.metric is None
     assert plan.periods == [] and plan.operations == []
     assert request.question == MESSAGE
+    assert provider.contexts[0] == (
+        "bridge_normalization", sha256(request.request_id.encode()).hexdigest()[:16],
+    )
     _assert_bridge_provider_received_only_question(provider)
 
 
@@ -478,3 +484,36 @@ async def test_disabled_bridge_or_missing_bridge_provider_falls_back_to_original
     assert bridge.results[0].status is BridgeStatus.UNCHANGED
     assert bridge_provider.calls == []
     assert planning_provider.calls == []
+
+
+@pytest.mark.anyio
+async def test_personal_latest_reading_question_bypasses_bridge_provider_and_uses_local_plan():
+    question = "ما آخر قراءة لضغط الدم الخاصة بي، ومتى تم تسجيلها؟"
+
+    class NeverProvider:
+        def __init__(self):
+            self.calls = []
+
+        async def generate(self, request):
+            self.calls.append(request)
+            raise AssertionError("personal question must not invoke Bridge or planner generation")
+
+    provider = NeverProvider()
+    bridge = ArabicUnderstandingBridge(
+        provider,
+        mapping_validator=ConservativeMappingValidator(),
+    )
+    planner = AssistantPlanner(provider, enabled=True, understanding_bridge=bridge)
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000",
+        "question": question,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+
+    plan = await planner.plan_turn(request)
+
+    assert privacy_eligibility(question).decision is Eligibility.INELIGIBLE
+    assert plan.status == "planned" and plan.plan_type == "legacy"
+    assert plan.query_type == "latest_reading" and plan.metric == "blood_pressure"
+    assert request.question == question
+    assert provider.calls == []
