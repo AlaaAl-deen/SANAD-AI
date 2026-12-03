@@ -5,7 +5,7 @@ from pydantic import ValidationError
 from httpx import ASGITransport, AsyncClient
 
 from app.assistant.planner import AssistantPlanner
-from app.assistant.schemas import AssistantPlanRequest, AssistantQueryPlan, AssistantRequest
+from app.assistant.schemas import AssistantPlanRequest, AssistantQueryPlan, AssistantRequest, AssistantTurnPlan
 from app.providers.base import ProviderError, ProviderErrorCategory, ProviderRequest, ProviderResult
 from app.core.config import Settings
 from app.main import create_app
@@ -158,3 +158,109 @@ def test_v2_planner_missing_service_is_unavailable_not_ambiguous():
         coroutine.send(None)
     assert raised.value.status_code == 503
     assert raised.value.code == "planner_unavailable"
+
+
+@pytest.mark.anyio
+async def test_bridge_failure_then_original_planning_failure_returns_generic_safe_error():
+    from app.assistant.understanding_bridge import (
+        ArabicUnderstandingResult,
+        BridgeReason,
+        BridgeStatus,
+    )
+
+    class FailingProvider:
+        def __init__(self):
+            self.calls = []
+
+        async def generate(self, request):
+            self.calls.append(request)
+            raise RuntimeError("synthetic internal credential detail")
+
+    class FailedBridge:
+        def __init__(self):
+            self.questions = []
+
+        async def understand(self, question):
+            self.questions.append(question)
+            return ArabicUnderstandingResult(
+                status=BridgeStatus.FAILED,
+                original_question=question,
+                reason=BridgeReason.PROVIDER_FAILURE,
+            )
+
+    provider = FailingProvider()
+    bridge = FailedBridge()
+    service_key = "synthetic-test-service-key"
+    original = "كيف أستخدم هذا التطبيق؟"
+    application = create_app(
+        settings=Settings(
+            _env_file=None,
+            ai_enabled=True,
+            ai_provider="fake",
+            service_api_key=service_key,
+        ),
+        provider_factories={"fake": lambda settings: provider},
+    )
+
+    async with application.router.lifespan_context(application):
+        application.state.assistant_planner.understanding_bridge = bridge
+        async with AsyncClient(
+            transport=ASGITransport(app=application, raise_app_exceptions=False),
+            base_url="http://testserver",
+            headers={"X-Service-API-Key": service_key},
+        ) as client:
+            response = await client.post("/api/v2/assistant/plan", json={
+                "request_id": "123e4567-e89b-42d3-a456-426614174000",
+                "question": original,
+                "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+            })
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "error": {
+            "code": "planner_internal_error",
+            "message": "Assistant planning failed.",
+        },
+    }
+    assert "synthetic internal credential detail" not in response.text
+    assert bridge.questions == [original]
+    assert len(provider.calls) == 1
+    assert original in provider.calls[0].task_input
+
+
+@pytest.mark.anyio
+async def test_unexpected_bridge_exception_falls_back_to_original_question(caplog, monkeypatch):
+    original = "ما الفرق بين مرض السكري من النوع الأول والنوع الثاني؟"
+
+    class UnexpectedBridge:
+        async def understand(self, question):
+            assert question == original
+            raise RuntimeError("synthetic bridge internal detail")
+
+    provider = PlanProvider()
+    planner = AssistantPlanner(
+        provider, enabled=True, understanding_bridge=UnexpectedBridge(),
+    )
+    planned_questions = []
+
+    async def record_original_core(request):
+        planned_questions.append(request.question)
+        return AssistantTurnPlan.model_validate({
+            "status": "planned", "plan_type": "education",
+        })
+
+    monkeypatch.setattr(planner, "_plan_turn_core", record_original_core)
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000",
+        "question": original,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+
+    result = await planner.plan_turn(request)
+
+    assert planned_questions == [original]
+    assert result.plan_type == "education"
+    assert request.question == original
+    assert "assistant.bridge.failure error_type=RuntimeError" in caplog.text
+    assert "synthetic bridge internal detail" not in caplog.text
+    assert provider.calls == []

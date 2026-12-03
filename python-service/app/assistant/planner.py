@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import unicodedata
 from datetime import date, timedelta
 from pydantic import ValidationError
 from app.assistant.schemas import AssistantPlanRequest, AssistantQueryPlan, AssistantTurnPlan
 from app.assistant.conversational_handler import standalone_social_reply
+from app.assistant.understanding_bridge import (
+    ArabicUnderstandingBridge,
+    BridgeStatus,
+)
 from app.providers.base import ProviderError, ProviderRequest, TextGenerationProvider
 
 _SCHEMA = {"type":"object","properties":{
@@ -16,6 +21,8 @@ _SCHEMA = {"type":"object","properties":{
     "metric":{"anyOf":[{"type":"string","enum":["blood_pressure","blood_glucose"]},{"type":"null"}]},
     "start_date":{"anyOf":[{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"},{"type":"null"}]},
     "end_date":{"anyOf":[{"type":"string","pattern":"^\\d{4}-\\d{2}-\\d{2}$"},{"type":"null"}]}},"required":["status","query_type","metric","start_date","end_date"],"additionalProperties":False}
+
+_logger = logging.getLogger("sanad_ai")
 
 
 def _intent_tokens(text: str) -> list[str]:
@@ -1004,8 +1011,10 @@ def approved_glucose_weekly_comparison_plan(
 
 
 class AssistantPlanner:
-    def __init__(self, provider: TextGenerationProvider | None, *, enabled: bool) -> None:
+    def __init__(self, provider: TextGenerationProvider | None, *, enabled: bool,
+                 understanding_bridge: ArabicUnderstandingBridge | None = None) -> None:
         self.provider, self.enabled = provider, enabled
+        self.understanding_bridge = understanding_bridge
 
     async def plan(self, request: AssistantPlanRequest) -> AssistantQueryPlan:
         if not self.enabled or self.provider is None:
@@ -1019,6 +1028,35 @@ class AssistantPlanner:
             raise PlannerOutputError("planner returned invalid output") from exc
 
     async def plan_turn(self, request: AssistantPlanRequest) -> AssistantTurnPlan:
+        social_reply = standalone_social_reply(request.question)
+        if social_reply is not None:
+            return AssistantTurnPlan.model_validate({"status": "planned", "plan_type": "conversational", "conversational_response": social_reply})
+        if not self.enabled or self.provider is None:
+            raise PlannerUnavailableError("planner unavailable")
+
+        bridge_result = None
+        if self.understanding_bridge is not None:
+            try:
+                bridge_result = await self.understanding_bridge.understand(request.question)
+            except Exception as exc:
+                _logger.warning(
+                    "assistant.bridge.failure error_type=%s",
+                    type(exc).__name__,
+                )
+        if bridge_result is not None and bridge_result.status is BridgeStatus.NORMALIZED:
+            normalized_request = request.model_copy(update={"question": bridge_result.normalized_question})
+            normalized_plan = await self._plan_turn_core(normalized_request)
+            if normalized_plan.status == "planned" and normalized_plan.plan_type == "education":
+                return AssistantTurnPlan.model_validate({
+                    "status": "planned", "plan_type": "education",
+                    "normalized_question": bridge_result.normalized_question,
+                })
+            # Never execute a plan derived from normalized text unless it remains education.
+            return await self._plan_turn_core(request)
+        return await self._plan_turn_core(request)
+
+    async def _plan_turn_core(self, request: AssistantPlanRequest) -> AssistantTurnPlan:
+        """Existing turn-planning rules; always receives selected original/validated text."""
         if not self.enabled or self.provider is None:
             raise PlannerUnavailableError("planner unavailable")
         social_reply = standalone_social_reply(request.question)

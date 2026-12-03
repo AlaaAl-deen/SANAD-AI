@@ -115,7 +115,7 @@ final class AssistantConversationApplicationService
                     'request_id' => $id,
                     'request_type' => 'education',
                     'language' => 'ar',
-                    'question' => $input['message'],
+                    'question' => $plan['normalized_question'] ?? $input['message'],
                     'facts' => [],
                 ], $deadline);
                 return $response;

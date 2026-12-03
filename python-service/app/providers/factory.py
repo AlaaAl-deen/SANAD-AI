@@ -37,6 +37,12 @@ def create_provider(
     if not settings.ai_enabled:
         return None
 
+    if settings.ai_provider == "gemini":
+        try:
+            settings.validate_gemini_provider_configuration()
+        except (TypeError, ValueError):
+            raise ProviderError(ProviderErrorCategory.CONFIGURATION) from None
+
     factories = _REGISTERED_PROVIDERS if provider_factories is None else provider_factories
     constructor = factories.get(settings.ai_provider)
     if constructor is None:

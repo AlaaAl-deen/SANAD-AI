@@ -20,6 +20,7 @@ from app.assistant.planner import (
 )
 from app.assistant.schemas import AssistantFact, AssistantPlanRequest, AssistantTurnPlan
 from app.assistant.conversational_handler import standalone_social_reply
+from app.assistant.understanding_bridge import ArabicUnderstandingBridge, ConservativeMappingValidator
 
 
 def _valid_plan():
@@ -44,6 +45,97 @@ def test_turn_plan_accepts_bounded_analytics_operation_variant():
 ])
 def test_standalone_social_messages_have_local_replies(message, expected):
     assert standalone_social_reply(message) == expected
+
+
+@pytest.mark.anyio
+async def test_standalone_social_plan_turn_works_without_ai_or_provider():
+    messages = [
+        ("السلام عليكم", "وعليكم السلام ورحمة الله وبركاته"),
+        ("شكراً لك", "العفو، يسعدني مساعدتك"),
+        ("مع السلامة", "في أمان الله"),
+    ]
+
+    class NeverProvider:
+        def __init__(self):
+            self.calls = []
+
+        async def generate(self, request):
+            self.calls.append(request)
+            raise AssertionError("local social handling must not invoke the provider")
+
+    class NeverBridge:
+        def __init__(self):
+            self.calls = []
+
+        async def understand(self, question):
+            self.calls.append(question)
+            raise AssertionError("local social handling must not invoke the Bridge")
+
+    for enabled, provide_client in ((False, False), (False, True), (True, False)):
+        provider = NeverProvider() if provide_client else None
+        bridge = NeverBridge()
+        planner = AssistantPlanner(
+            provider,
+            enabled=enabled,
+            understanding_bridge=bridge,
+        )
+        for message, expected in messages:
+            request = AssistantPlanRequest.model_validate({
+                "request_id": "123e4567-e89b-42d3-a456-426614174000",
+                "question": message,
+                "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+            })
+            plan = await planner.plan_turn(request)
+            assert plan.model_dump() == {
+                "status": "planned",
+                "plan_type": "conversational",
+                "conversational_response": expected,
+            }
+            assert request.question == message
+        assert bridge.calls == []
+        assert provider is None or provider.calls == []
+
+
+@pytest.mark.anyio
+async def test_social_handling_precedes_bridge_availability_checks():
+    messages = [
+        ("السلام عليكم", "وعليكم السلام ورحمة الله وبركاته"),
+        ("شكراً", "العفو، يسعدني مساعدتك"),
+        ("مع السلامة", "في أمان الله"),
+    ]
+
+    class NeverProvider:
+        def __init__(self):
+            self.calls = []
+
+        async def generate(self, request):
+            self.calls.append(request)
+            raise AssertionError("social messages must stay local")
+
+    for bridge in (
+        ArabicUnderstandingBridge(
+            None,
+            mapping_validator=ConservativeMappingValidator(),
+            enabled=False,
+        ),
+        ArabicUnderstandingBridge(
+            None,
+            mapping_validator=ConservativeMappingValidator(),
+            enabled=True,
+        ),
+    ):
+        provider = NeverProvider()
+        planner = AssistantPlanner(provider, enabled=True, understanding_bridge=bridge)
+        for message, expected in messages:
+            request = AssistantPlanRequest.model_validate({
+                "request_id": "123e4567-e89b-42d3-a456-426614174000",
+                "question": message,
+                "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+            })
+            result = await planner.plan_turn(request)
+            assert result.plan_type == "conversational"
+            assert result.conversational_response == expected
+        assert provider.calls == []
 
 
 @pytest.mark.parametrize("message", [

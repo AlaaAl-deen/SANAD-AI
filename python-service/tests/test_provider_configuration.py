@@ -70,6 +70,36 @@ def test_gemini_credentials_are_not_required_while_ai_is_disabled():
     assert settings.gemini_api_key is None
 
 
+def test_general_settings_load_with_incomplete_enabled_gemini_configuration():
+    settings = settings_without_env(ai_enabled=True, ai_provider="gemini")
+
+    assert settings.ai_enabled is True
+    assert settings.gemini_api_key is None
+    assert settings.gemini_model is None
+
+
+@pytest.mark.parametrize(
+    ("api_key", "model"),
+    [
+        (None, "approved-model"),
+        ("placeholder-secret", None),
+        ("placeholder-secret", "   "),
+        ("placeholder-secret", "m" * 129),
+    ],
+    ids=["missing-key", "missing-model", "blank-model", "model-too-long"],
+)
+def test_explicit_gemini_configuration_validation_rejects_missing_or_invalid_values(api_key, model):
+    settings = settings_without_env(
+        ai_enabled=True,
+        ai_provider="gemini",
+        gemini_api_key=api_key,
+        gemini_model=model,
+    )
+
+    with pytest.raises(ValueError):
+        settings.validate_gemini_provider_configuration()
+
+
 def test_secret_is_masked_in_representation_and_serialization():
     secret = "never-print-this-secret"
     settings = settings_without_env(gemini_api_key=secret)
@@ -163,22 +193,48 @@ def test_explicitly_empty_registry_does_not_construct_or_fallback():
     assert calls == []
 
 
-def test_enabled_gemini_requires_key_and_model_without_echoing_secret():
-    with pytest.raises(ValidationError) as error:
-        settings_without_env(ai_enabled=True, ai_provider="gemini")
+@pytest.mark.parametrize(
+    ("api_key", "model"),
+    [
+        (None, "approved-model"),
+        ("placeholder-secret", None),
+        ("placeholder-secret", "   "),
+        ("placeholder-secret", "m" * 129),
+    ],
+    ids=["missing-key", "missing-model", "blank-model", "model-too-long"],
+)
+def test_factory_rejects_invalid_gemini_configuration_without_constructing_provider(api_key, model):
+    settings = settings_without_env(
+        ai_enabled=True,
+        ai_provider="gemini",
+        gemini_api_key=api_key,
+        gemini_model=model,
+    )
+    constructor_calls = []
 
-    assert "GEMINI_API_KEY" in str(error.value)
-    assert "secret" not in str(error.value).lower()
+    def constructor(_settings):
+        constructor_calls.append(True)
+        raise AssertionError("invalid configuration must be rejected before construction")
 
-    with pytest.raises(ValidationError) as model_error:
-        settings_without_env(
-            ai_enabled=True,
-            ai_provider="gemini",
-            gemini_api_key="placeholder-secret",
-        )
+    with pytest.raises(ProviderError) as error:
+        create_provider(settings, provider_factories={"gemini": constructor})
 
-    assert "GEMINI_MODEL" in str(model_error.value)
-    assert "placeholder-secret" not in str(model_error.value)
+    assert error.value.category is ProviderErrorCategory.CONFIGURATION
+    assert str(error.value) == "provider_configuration_error"
+    assert constructor_calls == []
+
+
+def test_gemini_model_whitespace_is_trimmed_when_provider_configuration_is_valid():
+    settings = settings_without_env(
+        ai_enabled=True,
+        ai_provider="gemini",
+        gemini_api_key="placeholder-secret",
+        gemini_model="  approved-model  ",
+    )
+
+    settings.validate_gemini_provider_configuration()
+
+    assert settings.gemini_model == "approved-model"
 
 
 

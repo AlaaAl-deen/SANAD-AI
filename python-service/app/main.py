@@ -1,12 +1,14 @@
 from contextlib import asynccontextmanager
 from collections.abc import Mapping
 from inspect import isawaitable
+import logging
 from typing import AsyncIterator
 
 from fastapi import FastAPI
 
 from app.assistant.service import AssistantService
 from app.assistant.planner import AssistantPlanner
+from app.assistant.understanding_bridge import ArabicUnderstandingBridge, ConservativeMappingValidator
 from app.api.v1.router import api_router
 from app.api.v2.analytics import router as analytics_v2_router
 from app.api.v2.assistant_plan import router as assistant_plan_v2_router
@@ -15,8 +17,10 @@ from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
 from app.middleware.resource_limits import AnalyticsRequestResourceProtectionMiddleware
 from app.middleware.service_api_key import ServiceApiKeyMiddleware
-from app.providers.base import TextGenerationProvider
+from app.providers.base import ProviderError, TextGenerationProvider
 from app.providers.factory import ProviderConstructor, create_provider
+
+_logger = logging.getLogger("sanad_ai")
 
 
 @asynccontextmanager
@@ -30,11 +34,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.text_generation_provider = None
     app.state.assistant_service = None
     app.state.assistant_planner = None
+    app.state.understanding_bridge = None
+    app.state.ai_provider_available = False
+    app.state.provider_initialization_error = None
     try:
-        provider = create_provider(settings, provider_factories=provider_factories)
+        try:
+            provider = create_provider(settings, provider_factories=provider_factories)
+        except ProviderError as exc:
+            app.state.provider_initialization_error = exc.code
+            _logger.warning(
+                "provider.initialization_failed code=%s",
+                exc.code,
+            )
+        app.state.ai_provider_available = provider is not None
         app.state.text_generation_provider = provider
         app.state.assistant_service = AssistantService(provider, enabled=settings.ai_enabled)
-        app.state.assistant_planner = AssistantPlanner(provider, enabled=settings.ai_enabled)
+        bridge = ArabicUnderstandingBridge(
+            provider,
+            mapping_validator=ConservativeMappingValidator(),
+            enabled=settings.ai_enabled,
+        )
+        app.state.understanding_bridge = bridge
+        app.state.assistant_planner = AssistantPlanner(
+            provider, enabled=settings.ai_enabled, understanding_bridge=bridge,
+        )
         yield
     finally:
         try:
@@ -48,6 +71,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.text_generation_provider = None
             app.state.assistant_service = None
             app.state.assistant_planner = None
+            app.state.understanding_bridge = None
+            app.state.ai_provider_available = False
+            app.state.provider_initialization_error = None
 
 
 def create_app(
@@ -76,6 +102,9 @@ def create_app(
     application.state.text_generation_provider = None
     application.state.assistant_service = None
     application.state.assistant_planner = None
+    application.state.understanding_bridge = None
+    application.state.ai_provider_available = False
+    application.state.provider_initialization_error = None
     application.add_middleware(AnalyticsRequestResourceProtectionMiddleware)
     # Registered after resource protection so authentication rejects requests before body parsing.
     application.add_middleware(ServiceApiKeyMiddleware, api_key=settings.service_api_key)

@@ -1,15 +1,10 @@
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, StringConstraints, field_validator, model_validator
+from pydantic import Field, SecretStr, StringConstraints, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ProviderName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
-GeminiModelName = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
-]
-
-
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -31,7 +26,9 @@ class Settings(BaseSettings):
     ai_timeout_seconds: float = Field(default=10.0, gt=0, le=10)
     service_api_key: SecretStr | None = Field(default=None, repr=False)
     gemini_api_key: SecretStr | None = Field(default=None, repr=False)
-    gemini_model: GeminiModelName | None = None
+    # Provider-specific validity is checked by the provider factory so a
+    # missing Gemini configuration cannot prevent local application startup.
+    gemini_model: str | None = None
 
     @field_validator("ai_timeout_seconds", mode="before")
     @classmethod
@@ -40,14 +37,19 @@ class Settings(BaseSettings):
             raise ValueError("duration settings must be numeric values")
         return value
 
-    @model_validator(mode="after")
-    def validate_enabled_gemini_configuration(self) -> "Settings":
-        if self.ai_enabled and self.ai_provider == "gemini":
-            if self.gemini_api_key is None or not self.gemini_api_key.get_secret_value().strip():
-                raise ValueError("GEMINI_API_KEY is required when Gemini is enabled")
-            if self.gemini_model is None or not self.gemini_model.strip():
-                raise ValueError("GEMINI_MODEL is required when Gemini is enabled")
-        return self
+    def validate_gemini_provider_configuration(self) -> None:
+        """Validate Gemini-only requirements at provider initialization time."""
+        if self.ai_provider != "gemini":
+            return
+        if self.gemini_api_key is None or not self.gemini_api_key.get_secret_value().strip():
+            raise ValueError("GEMINI_API_KEY is required when Gemini is enabled")
+        if self.gemini_model is None or not self.gemini_model.strip():
+            raise ValueError("GEMINI_MODEL is required when Gemini is enabled")
+        model = self.gemini_model.strip()
+        if len(model) > 128:
+            raise ValueError("GEMINI_MODEL must contain at most 128 characters")
+        # The previous constrained setting stripped surrounding whitespace.
+        self.gemini_model = model
 
 
 @lru_cache

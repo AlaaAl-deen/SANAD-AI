@@ -538,6 +538,7 @@ class AssistantTurnPlan(StrictModel):
     status: Literal["planned", "ambiguous", "unsupported"]
     plan_type: Literal["legacy", "analytics_operations", "education", "conversational"] | None
     conversational_response: str | None = Field(default=None, min_length=1, max_length=500)
+    normalized_question: str | None = Field(default=None, min_length=1, max_length=1000)
     clarification_target: Literal["period"] | None = None
     query_type: Literal["latest_reading", "period_readings", "statistics", "medication_list", "medication_schedule", "dose_occurrence_history", "upcoming_occurrences", "medication_reminder_status"] | None = None
     metric: Literal["blood_pressure", "blood_glucose"] | None = None
@@ -548,6 +549,8 @@ class AssistantTurnPlan(StrictModel):
 
     @model_validator(mode="after")
     def validate_variant(self) -> "AssistantTurnPlan":
+        if "normalized_question" in self.model_fields_set and self.plan_type != "education":
+            raise ValueError("normalized_question is allowed only on education plans")
         required_fields = {
             "status", "plan_type", "query_type", "metric", "start_date", "end_date", "periods", "operations",
         }
@@ -566,8 +569,10 @@ class AssistantTurnPlan(StrictModel):
         if self.clarification_target is not None:
             raise ValueError("planned responses cannot request clarification")
         if self.plan_type == "education":
-            if self.model_fields_set != {"status", "plan_type"}:
+            if self.model_fields_set not in ({"status", "plan_type"}, {"status", "plan_type", "normalized_question"}):
                 raise ValueError("education plan cannot contain retrieval details")
+            if self.normalized_question is not None and not self.normalized_question.strip():
+                raise ValueError("normalized education question must not be blank")
             return self
         if self.plan_type == "conversational":
             if (self.model_fields_set != {"status", "plan_type", "conversational_response"}
@@ -618,10 +623,14 @@ class AssistantTurnPlan(StrictModel):
     def serialize_variant(self, handler):
         data = handler(self)
         if self.status == "planned" and self.plan_type == "education":
+            if self.normalized_question is not None:
+                return {"status": self.status, "plan_type": self.plan_type,
+                        "normalized_question": self.normalized_question}
             return {"status": self.status, "plan_type": self.plan_type}
         if self.status == "planned" and self.plan_type == "conversational":
             return {"status": self.status, "plan_type": self.plan_type, "conversational_response": self.conversational_response}
         data.pop("conversational_response", None)
+        data.pop("normalized_question", None)
         if self.clarification_target is None:
             data.pop("clarification_target", None)
         return data

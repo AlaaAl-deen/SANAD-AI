@@ -194,8 +194,12 @@ final class AssistantServiceClient
             return $data;
         }
         if (($data['status'] ?? null) === 'planned' && ($data['plan_type'] ?? null) === 'education') {
-            if (array_diff(array_keys($data), ['status','plan_type']) !== []
+            if (array_diff(array_keys($data), ['status','plan_type','normalized_question']) !== []
                 || array_diff(['status','plan_type'], array_keys($data)) !== []) throw $this->invalidResponse();
+            if (array_key_exists('normalized_question', $data)
+                && (! is_string($data['normalized_question'])
+                    || trim($data['normalized_question']) === ''
+                    || mb_strlen($data['normalized_question']) > 1000)) throw $this->invalidResponse();
             return $data;
         }
         if (array_diff(array_keys($data), ['status','plan_type','clarification_target','query_type','metric','start_date','end_date','periods','operations']) !== []

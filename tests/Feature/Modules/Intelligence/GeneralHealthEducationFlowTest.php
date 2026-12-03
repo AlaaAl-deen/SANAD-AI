@@ -66,6 +66,54 @@ final class GeneralHealthEducationFlowTest extends TestCase
         Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), '/analytics'));
     }
 
+    public function test_valid_normalized_question_is_used_only_for_fact_free_education_generation(): void
+    {
+        $this->actingAs($this->completeUser());
+        $original = 'ما الفرق بين مرض السكري من النوع الأول والنوع الثاني؟';
+        $normalized = 'ما الفرق بين السكري من النوع الأول والنوع الثاني؟';
+        $this->fakeEducationTurn([
+            'request_id' => '__from_request__', 'status' => 'completed', 'language' => 'ar',
+            'facts' => [], 'explanation' => 'إجابة تعليمية عامة.',
+            'referenced_fact_ids' => [], 'error_category' => null,
+        ], ['status' => 'planned', 'plan_type' => 'education', 'normalized_question' => $normalized]);
+
+        $response = $this->postJson($this->url(), ['message' => $original]);
+
+        $response->assertOk()->assertJsonPath('status', 'completed')
+            ->assertJsonPath('facts', [])->assertJsonPath('referenced_fact_ids', []);
+        Http::assertSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v2/assistant/plan')
+            && $request->data()['question'] === $original);
+        Http::assertSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant')
+            && $request->data()['request_type'] === 'education'
+            && $request->data()['question'] === $normalized
+            && $request->data()['facts'] === []);
+        Http::assertSentCount(2);
+        Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), '/analytics'));
+    }
+
+    public function test_invalid_normalized_education_plan_fails_safely_without_generation_or_retrieval(): void
+    {
+        $this->actingAs($this->completeUser());
+        $this->fakeEducationTurn([
+            'request_id' => '__from_request__', 'status' => 'completed', 'language' => 'ar',
+            'facts' => [], 'explanation' => 'يجب ألا تظهر.',
+            'referenced_fact_ids' => [], 'error_category' => null,
+        ], ['status' => 'planned', 'plan_type' => 'education', 'normalized_question' => " \t "]);
+        $healthQueries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
+            if (str_contains($query->sql, 'blood_pressure_readings') || str_contains($query->sql, 'blood_glucose_readings')) {
+                $healthQueries[] = $query->sql;
+            }
+        });
+
+        $response = $this->postJson($this->url(), ['message' => 'ما هو ضغط الدم؟']);
+
+        $response->assertOk()->assertJsonPath('status', 'error')->assertJsonPath('error_category', 'unavailable');
+        $this->assertSame([], $healthQueries);
+        Http::assertSentCount(1);
+        Http::assertNotSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant'));
+    }
+
     public function test_standalone_greeting_returns_local_conversational_response_without_retrieval_or_generation(): void
     {
         $this->actingAs($this->completeUser());
@@ -142,6 +190,7 @@ final class GeneralHealthEducationFlowTest extends TestCase
         Http::assertSentCount(2);
         Http::assertSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant')
             && $request->data()['request_type'] === 'education'
+            && $request->data()['question'] === 'ما الفرق بين السكري من النوع الأول والثاني؟'
             && $request->data()['facts'] === []
             && array_keys($request->data()) === ['request_id', 'request_type', 'language', 'question', 'facts']);
         Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), '/analytics'));
@@ -255,13 +304,11 @@ final class GeneralHealthEducationFlowTest extends TestCase
         Http::assertNothingSent();
     }
 
-    private function fakeEducationTurn(array $response): void
+    private function fakeEducationTurn(array $response, array $plan = ['status' => 'planned', 'plan_type' => 'education']): void
     {
-        Http::fake(function (Request $request) use ($response) {
+        Http::fake(function (Request $request) use ($response, $plan) {
             if (str_ends_with($request->url(), '/api/v2/assistant/plan')) {
-                return Http::response([
-                    'status' => 'planned', 'plan_type' => 'education',
-                ], 200);
+                return Http::response($plan, 200);
             }
             if (str_ends_with($request->url(), '/api/v1/assistant')) {
                 $response['request_id'] = $request->data()['request_id'];
