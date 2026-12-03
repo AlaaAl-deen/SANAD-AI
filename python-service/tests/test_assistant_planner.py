@@ -1,5 +1,6 @@
 import pytest
 import asyncio
+from types import SimpleNamespace
 from pydantic import ValidationError
 from httpx import ASGITransport, AsyncClient
 
@@ -8,6 +9,8 @@ from app.assistant.schemas import AssistantPlanRequest, AssistantQueryPlan, Assi
 from app.providers.base import ProviderError, ProviderErrorCategory, ProviderRequest, ProviderResult
 from app.core.config import Settings
 from app.main import create_app
+from app.api.v2.assistant_plan import assistant_turn_plan
+from app.core.errors import ServiceError
 
 
 class PlanProvider:
@@ -97,3 +100,61 @@ def test_planner_endpoint_uses_existing_service_key_and_returns_strict_plan():
     assert response.json()["query_type"]=="statistics"
     assert len(provider.calls)==1
   asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("provider_error", "content", "expected_status", "expected_code"), [
+    (ProviderError(ProviderErrorCategory.TIMEOUT), None, 504, "provider_timeout"),
+    (None, "not-json", 502, "planner_invalid_output"),
+])
+def test_v2_planner_provider_failures_are_errors_not_ambiguous_plans(
+    provider_error, content, expected_status, expected_code,
+):
+    provider = PlanProvider(content=content, error=provider_error)
+    http_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        assistant_planner=AssistantPlanner(provider, enabled=True),
+    )))
+    request = AssistantPlanRequest.model_validate({
+        "request_id":"123e4567-e89b-42d3-a456-426614174000", "question":"فسر هذا السؤال",
+        "context":{"timezone":"Asia/Aden", "as_of":"2026-11-30"},
+    })
+    coroutine = assistant_turn_plan(request, http_request)
+    with pytest.raises(ServiceError) as raised:
+      coroutine.send(None)
+    assert raised.value.status_code == expected_status
+    assert raised.value.code == expected_code
+    assert raised.value.code != "ambiguous"
+    assert "api_key" not in raised.value.message.lower()
+
+
+def test_v2_planner_unexpected_exception_returns_generic_safe_error():
+    class BrokenProvider:
+      async def generate(self, request):
+        raise RuntimeError("synthetic internal detail")
+
+    provider = BrokenProvider()
+    http_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        assistant_planner=AssistantPlanner(provider, enabled=True),
+    )))
+    request = AssistantPlanRequest.model_validate({
+        "request_id":"123e4567-e89b-42d3-a456-426614174000", "question":"فسر هذا السؤال",
+        "context":{"timezone":"Asia/Aden", "as_of":"2026-11-30"},
+    })
+    coroutine = assistant_turn_plan(request, http_request)
+    with pytest.raises(ServiceError) as raised:
+      coroutine.send(None)
+    assert raised.value.status_code == 500
+    assert raised.value.code == "planner_internal_error"
+    assert "synthetic internal detail" not in raised.value.message
+
+
+def test_v2_planner_missing_service_is_unavailable_not_ambiguous():
+    request = AssistantPlanRequest.model_validate({
+        "request_id":"123e4567-e89b-42d3-a456-426614174000", "question":"سؤال",
+        "context":{"timezone":"Asia/Aden", "as_of":"2026-11-30"},
+    })
+    http_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    coroutine = assistant_turn_plan(request, http_request)
+    with pytest.raises(ServiceError) as raised:
+        coroutine.send(None)
+    assert raised.value.status_code == 503
+    assert raised.value.code == "planner_unavailable"

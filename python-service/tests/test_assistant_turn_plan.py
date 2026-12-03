@@ -36,6 +36,70 @@ def test_turn_plan_accepts_bounded_analytics_operation_variant():
     assert len(result.operations) == 1
 
 
+@pytest.mark.parametrize(("question", "metric", "start", "end"), [
+    ("ما آخر قراءة لضغط الدم؟", "blood_pressure", None, None),
+    ("ما آخر قراءة للسكر؟", "blood_glucose", None, None),
+    ("كم كان ضغطي أمس؟", "blood_pressure", "2026-11-29", "2026-11-29"),
+    ("ايش آخر قياس للضغط؟", "blood_pressure", None, None),
+    ("ايش آخر قياس لسكري؟", "blood_glucose", None, None),
+])
+def test_plan_turn_deterministically_recognizes_latest_reading_requests(question, metric, start, end):
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("explicit latest reading requests must not use model fallback")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000", "question": question,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    plan = result.value.value
+    assert plan.status == "planned" and plan.plan_type == "legacy"
+    assert plan.query_type == "latest_reading" and plan.metric == metric
+    assert (plan.start_date, plan.end_date) == (start, end)
+    assert plan.periods == [] and plan.operations == []
+
+
+def test_latest_reading_planner_does_not_turn_assessment_or_compound_request_into_retrieval():
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("safety boundary outcomes are deterministic")
+
+    for question, expected in (("هل ضغطي طبيعي؟", "ambiguous"),
+                               ("أريد آخر قراءة للضغط وآخر قراءة للسكر", "unsupported")):
+        request = AssistantPlanRequest.model_validate({
+            "request_id": "123e4567-e89b-42d3-a456-426614174000", "question": question,
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+        })
+        coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+        with pytest.raises(StopIteration) as result:
+            coroutine.send(None)
+        plan = result.value.value
+        assert plan.status == expected
+        if expected != "planned":
+            assert plan.query_type is None and plan.operations == []
+
+
+def test_average_sugar_during_unspecified_week_requests_period_clarification():
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("explicit statistic with unspecified week is clarified locally")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000",
+        "question": "ما متوسط السكر خلال الأسبوع؟",
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    plan = result.value.value
+    assert plan.status == "ambiguous" and plan.clarification_target == "period"
+    assert plan.plan_type is None and plan.operations == []
+
+
 def test_approved_glucose_average_question_plans_previous_seven_inclusive_local_dates():
     plan = approved_glucose_average_last_seven_days_plan(
         "ما متوسط مستوى السكر لدي خلال آخر سبعة أيام؟", "2026-11-30",
