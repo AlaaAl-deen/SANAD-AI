@@ -7,6 +7,10 @@ use App\Modules\CareNetwork\Domain\PermissionGroup;
 use App\Modules\HealthData\Application\HealthReadingManager;
 use App\Modules\Intelligence\Services\AssistantServiceClient;
 use App\Modules\Intelligence\Exceptions\AssistantTurnDeadlineExceededException;
+use App\Modules\Intelligence\Exceptions\AnalyticsConfigurationException;
+use App\Modules\Intelligence\Exceptions\AnalyticsProcessingTimeoutException;
+use App\Modules\Intelligence\Exceptions\AnalyticsResourceLimitException;
+use App\Modules\Intelligence\Exceptions\AnalyticsServiceException;
 use App\Modules\MedicationAdherence\Application\AssistantMedicationReadService;
 use App\Modules\MedicationManagement\Contracts\MedicationScheduleReadContract;
 use Carbon\CarbonImmutable;
@@ -14,7 +18,9 @@ use DateTimeZone;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
 use Throwable;
 
 /** Orchestrates one request-scoped assistant conversation over authorized facts. */
@@ -66,7 +72,8 @@ final class AssistantConversationApplicationService
             $plan = $this->client->planTurn(['request_id' => $id, 'question' => $input['message'], 'context' => $context], $deadline);
         } catch (AssistantTurnDeadlineExceededException) {
             return $this->safeFailure($id, 'timeout', 'استغرق إعداد الإجابة وقتاً أطول من المسموح. حاول مرة أخرى.');
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            $this->logPipelineFailure('planning', $id, $exception);
             return $this->safeFailure($id, 'unavailable', 'تعذر الوصول إلى المساعد حالياً. حاول مرة أخرى لاحقاً.');
         }
 
@@ -131,7 +138,11 @@ final class AssistantConversationApplicationService
                 return $response;
             } catch (AuthorizationException|ValidationException $exception) { throw $exception; }
             catch (AssistantTurnDeadlineExceededException) { return $this->safeFailure($id,'timeout','استغرق إعداد الإجابة وقتاً أطول من المسموح. حاول مرة أخرى.'); }
-            catch (Throwable) { return $this->safeFailure($id,'unavailable','تعذر إعداد الإجابة حالياً. حاول مرة أخرى لاحقاً.'); }
+            catch (AnalyticsProcessingTimeoutException) { return $this->safeFailure($id,'timeout','استغرق إعداد الإجابة وقتاً أطول من المسموح. حاول مرة أخرى.'); }
+            catch (Throwable $exception) {
+                $this->logPipelineFailure('analytics_operations_or_response', $id, $exception);
+                return $this->safeFailure($id,'unavailable','تعذر إعداد الإجابة حالياً. حاول مرة أخرى لاحقاً.');
+            }
         }
         $query = $validated;
         $queryType = $query['query_type'];
@@ -366,6 +377,31 @@ final class AssistantConversationApplicationService
             'error_category' => $category,
             'message' => $message,
         ];
+    }
+
+    private function logPipelineFailure(string $stage, string $correlationId, Throwable $exception): void
+    {
+        $category = match (true) {
+            $exception instanceof AssistantTurnDeadlineExceededException,
+            $exception instanceof AnalyticsProcessingTimeoutException => 'timeout',
+            $exception instanceof AnalyticsConfigurationException => 'configuration',
+            $exception instanceof AnalyticsResourceLimitException => 'resource_limit',
+            $exception instanceof AnalyticsServiceException => 'analytics_service',
+            $exception instanceof ValidationException => 'validation',
+            $exception instanceof RuntimeException => 'runtime',
+            default => 'unexpected',
+        };
+
+        try {
+            Log::warning('intelligence.assistant.pipeline_failure', [
+                'stage' => $stage,
+                'category' => $category,
+                'exception_class' => get_class($exception),
+                'correlation_id' => $correlationId,
+            ]);
+        } catch (Throwable) {
+            // Diagnostic logging must not change the safe response behavior.
+        }
     }
 
     private function canEstablishGlucoseAverageContext(array $plan, array $built, array $response): bool

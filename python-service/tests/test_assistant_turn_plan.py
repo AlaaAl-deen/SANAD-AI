@@ -100,6 +100,112 @@ def test_average_sugar_during_unspecified_week_requests_period_clarification():
     assert plan.plan_type is None and plan.operations == []
 
 
+@pytest.mark.parametrize(("question", "metric", "operation", "start", "end"), [
+    ("ما متوسط ضغط الدم خلال الفترة من 1 إلى 15 نوفمبر 2026؟", "blood_pressure", "aggregate", "2026-11-01", "2026-11-15"),
+    ("ما متوسط ضغط الدم من 16 إلى 30 نوفمبر 2026؟", "blood_pressure", "aggregate", "2026-11-16", "2026-11-30"),
+    ("ما متوسط السكر من 1 إلى 15 نوفمبر 2026؟", "blood_glucose", "aggregate", "2026-11-01", "2026-11-15"),
+    ("ما أعلى قراءة للضغط من 1 إلى 15 نوفمبر؟", "blood_pressure", "extrema", "2026-11-01", "2026-11-15"),
+    ("ما أقل قراءة للضغط من 16 إلى 30 نوفمبر؟", "blood_pressure", "extrema", "2026-11-16", "2026-11-30"),
+])
+def test_explicit_arabic_day_ranges_are_preserved_for_single_period_operations(
+    question, metric, operation, start, end,
+):
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("explicit date bounds must be planned locally")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000", "question": question,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-12-03"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    plan = result.value.value
+    assert plan.status == "planned" and plan.plan_type == "analytics_operations"
+    assert [(period.start_date, period.end_date) for period in plan.periods] == [(start, end)]
+    assert [(item.operation, item.metric, item.period_id) for item in plan.operations] == [
+        (operation, metric, plan.periods[0].period_id)
+    ]
+
+
+@pytest.mark.parametrize(("question", "metric"), [
+    ("قارن متوسط ضغط الدم بين الفترة من 1 إلى 15 نوفمبر والفترة من 16 إلى 30 نوفمبر 2026.", "blood_pressure"),
+    ("قارن متوسط السكر بين الفترة من 1 إلى 15 نوفمبر والفترة من 16 إلى 30 نوفمبر 2026.", "blood_glucose"),
+])
+def test_explicit_two_period_comparison_plan_keeps_periods_independent(question, metric):
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("explicit comparisons must be planned locally")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000", "question": question,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-12-03"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    plan = result.value.value
+    assert plan.status == "planned" and plan.plan_type == "analytics_operations"
+    assert [(period.start_date, period.end_date) for period in plan.periods] == [
+        ("2026-11-01", "2026-11-15"), ("2026-11-16", "2026-11-30"),
+    ]
+    assert len(plan.operations) == 1
+    operation = plan.operations[0]
+    assert operation.operation == "comparison" and operation.metric == metric
+    assert (operation.baseline_period_id, operation.comparison_period_id) == (
+        plan.periods[0].period_id, plan.periods[1].period_id,
+    )
+
+
+@pytest.mark.parametrize(("question", "metric"), [
+    ("حلل اتجاه قراءات ضغط الدم خلال شهر نوفمبر 2026.", "blood_pressure"),
+    ("حلل اتجاه قراءات السكر خلال شهر نوفمبر 2026.", "blood_glucose"),
+])
+def test_monthly_trend_requests_use_chronological_daily_series(question, metric):
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("explicit monthly trends must use deterministic comparison plans")
+
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000", "question": question,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-12-03"},
+    })
+    coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    plan = result.value.value
+    assert plan.status == "planned" and plan.plan_type == "analytics_operations"
+    assert [(period.start_date, period.end_date) for period in plan.periods] == [
+        ("2026-11-01", "2026-11-15"), ("2026-11-16", "2026-11-30"),
+    ]
+    assert len(plan.operations) == 1
+    assert (plan.operations[0].operation, plan.operations[0].metric) == ("comparison", metric)
+    assert (plan.operations[0].baseline_period_id, plan.operations[0].comparison_period_id) == (
+        plan.periods[0].period_id, plan.periods[1].period_id,
+    )
+
+
+def test_invalid_or_unpaired_explicit_periods_fail_closed_without_provider_call():
+    class NeverProvider:
+        async def generate(self, request):
+            raise AssertionError("invalid explicit periods must not reach the model")
+
+    for question in (
+        "ما متوسط ضغط الدم من 31 إلى 32 نوفمبر 2026؟",
+        "قارن متوسط ضغط الدم بين الفترة من 1 إلى 15 نوفمبر والفترة من 16 إلى 20 نوفمبر 2026.",
+    ):
+        request = AssistantPlanRequest.model_validate({
+            "request_id": "123e4567-e89b-42d3-a456-426614174000", "question": question,
+            "context": {"timezone": "Asia/Aden", "as_of": "2026-12-03"},
+        })
+        coroutine = AssistantPlanner(NeverProvider(), enabled=True).plan_turn(request)
+        with pytest.raises(StopIteration) as result:
+            coroutine.send(None)
+        plan = result.value.value
+        assert plan.status == "unsupported" and plan.operations == []
+
+
 def test_approved_glucose_average_question_plans_previous_seven_inclusive_local_dates():
     plan = approved_glucose_average_last_seven_days_plan(
         "ما متوسط مستوى السكر لدي خلال آخر سبعة أيام؟", "2026-11-30",

@@ -15,6 +15,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Http\Client\Request;
 use Illuminate\Cache\DatabaseStore;
 use Illuminate\Cache\Repository;
@@ -137,6 +138,84 @@ final class AnalyticsOperationAssistantFlowTest extends TestCase
         $response->assertOk()->assertJsonPath('status','completed')->assertJsonPath('facts.0.value.operation','comparison');
         $this->assertSame('/api/v2/analytics',$this->path($this->sent[1]['url']));
         $this->assertCount(2,$this->sent[1]['data']['reading_sets']);
+    }
+
+    public function test_partial_month_plan_preserves_local_inclusive_boundaries_in_v2_request(): void
+    {
+        CarbonImmutable::setTestNow(new CarbonImmutable('2026-12-03T12:00:00Z'));
+        try {
+            [$actor,$patient]=$this->patient(true);
+            $this->pressureReading($patient->id,$actor->id,118,76,68,'2026-10-31 20:59:59'); // before Nov 1 local
+            $this->pressureReading($patient->id,$actor->id,120,80,70,'2026-10-31 21:00:00'); // Nov 1 local start
+            $this->pressureReading($patient->id,$actor->id,125,82,71,'2026-11-08 09:00:00');
+            $this->pressureReading($patient->id,$actor->id,130,84,72,'2026-11-15 20:59:59'); // Nov 15 local end included
+            $this->pressureReading($patient->id,$actor->id,140,90,75,'2026-11-15 21:00:00'); // Nov 16 local start excluded
+
+            $periods=[['period_id'=>'november_first_half','start_date'=>'2026-11-01','end_date'=>'2026-11-15']];
+            $operations=[['operation_id'=>'bp_first_half_average','operation'=>'aggregate','metric'=>'blood_pressure','period_id'=>'november_first_half']];
+            $this->fakeTurn($operations,$periods);
+            $this->actingAs($actor)->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',[
+                'message'=>'ما متوسط ضغط الدم خلال الفترة من 1 إلى 15 نوفمبر 2026؟','timezone'=>'Asia/Aden',
+            ])->assertOk()->assertJsonPath('status','completed');
+
+            $analytics=$this->sent[1]['data'];
+            $this->assertSame(['start_utc'=>'2026-10-31T21:00:00.000000Z','end_utc'=>'2026-11-15T21:00:00.000000Z'],
+                $analytics['periods'][0]['window']);
+            $this->assertSame(['2026-10-31T21:00:00.000000Z','2026-11-08T09:00:00.000000Z','2026-11-15T20:59:59.000000Z'],
+                array_column($analytics['reading_sets'][0]['blood_pressure_readings'],'measured_at'));
+            $this->assertSame('aggregate',$analytics['operations'][0]['operation']);
+            $this->assertSame('blood_pressure',$analytics['operations'][0]['metric']);
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    public function test_explicit_partial_month_comparison_keeps_two_independent_blood_pressure_periods(): void
+    {
+        CarbonImmutable::setTestNow(new CarbonImmutable('2026-12-03T12:00:00Z'));
+        try {
+            [$actor,$patient]=$this->patient(true);
+            $this->pressureReading($patient->id,$actor->id,118,76,68,'2026-10-31 20:59:59');
+            $this->pressureReading($patient->id,$actor->id,120,80,70,'2026-10-31 21:00:00');
+            $this->pressureReading($patient->id,$actor->id,122,81,71,'2026-11-08 09:00:00');
+            $this->pressureReading($patient->id,$actor->id,125,82,72,'2026-11-15 20:59:59');
+            $this->pressureReading($patient->id,$actor->id,128,84,73,'2026-11-15 21:00:00');
+            $this->pressureReading($patient->id,$actor->id,130,85,74,'2026-11-23 09:00:00');
+            $this->pressureReading($patient->id,$actor->id,135,88,75,'2026-11-30 20:59:59');
+            $this->pressureReading($patient->id,$actor->id,140,90,76,'2026-11-30 21:00:00');
+
+            $periods=[
+                ['period_id'=>'baseline_period','start_date'=>'2026-11-01','end_date'=>'2026-11-15'],
+                ['period_id'=>'comparison_period','start_date'=>'2026-11-16','end_date'=>'2026-11-30'],
+            ];
+            $operations=[['operation_id'=>'period_comparison','operation'=>'comparison','metric'=>'blood_pressure',
+                'baseline_period_id'=>'baseline_period','comparison_period_id'=>'comparison_period']];
+            $this->fakeTurn($operations,$periods);
+            $this->actingAs($actor)->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',[
+                'message'=>'قارن متوسط ضغط الدم بين الفترة من 1 إلى 15 نوفمبر والفترة من 16 إلى 30 نوفمبر 2026.',
+                'timezone'=>'Asia/Aden',
+            ])->assertOk()->assertJsonPath('status','completed')
+                ->assertJsonPath('facts.0.value.operation','comparison')
+                ->assertJsonPath('facts.0.value.periods.0.start_date','2026-11-01')
+                ->assertJsonPath('facts.0.value.periods.0.end_date','2026-11-15')
+                ->assertJsonPath('facts.0.value.periods.1.start_date','2026-11-16')
+                ->assertJsonPath('facts.0.value.periods.1.end_date','2026-11-30');
+
+            $analytics=$this->sent[1]['data'];
+            $windows=collect($analytics['periods'])->keyBy('period_id');
+            $this->assertSame(['start_utc'=>'2026-10-31T21:00:00.000000Z','end_utc'=>'2026-11-15T21:00:00.000000Z'],
+                $windows['baseline_period']['window']);
+            $this->assertSame(['start_utc'=>'2026-11-15T21:00:00.000000Z','end_utc'=>'2026-11-30T21:00:00.000000Z'],
+                $windows['comparison_period']['window']);
+            $this->assertSame(['2026-10-31T21:00:00.000000Z','2026-11-08T09:00:00.000000Z','2026-11-15T20:59:59.000000Z'],
+                array_column($analytics['reading_sets'][0]['blood_pressure_readings'],'measured_at'));
+            $this->assertSame(['2026-11-15T21:00:00.000000Z','2026-11-23T09:00:00.000000Z','2026-11-30T20:59:59.000000Z'],
+                array_column($analytics['reading_sets'][1]['blood_pressure_readings'],'measured_at'));
+            $this->assertSame('baseline_period',$analytics['operations'][0]['baseline_period_id']);
+            $this->assertSame('comparison_period',$analytics['operations'][0]['comparison_period_id']);
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
     }
 
     public function test_seven_day_glucose_average_uses_one_turn_as_of_and_only_authorized_half_open_readings(): void
@@ -717,6 +796,43 @@ final class AnalyticsOperationAssistantFlowTest extends TestCase
         $this->assertCount(1,$this->sent);
         $this->assertSame('/api/v2/assistant/plan',$this->path($this->sent[0]['url']));
         $this->assertSame([],$queries);
+    }
+
+    public function test_analytics_v2_upstream_failure_keeps_safe_response_and_logs_only_failure_metadata(): void
+    {
+        [$actor,$patient]=$this->patient(true);
+        $this->reading($patient->id,$actor->id,'5.200','2025-01-02 08:00:00');
+        $this->sent=[];
+        Log::spy();
+        Http::fake(function(Request $request) {
+            $path=$this->path($request->url());
+            $this->sent[]=['url'=>$request->url(),'data'=>$request->data()];
+            if ($path==='/api/v2/assistant/plan') return Http::response([
+                'status'=>'planned','plan_type'=>'analytics_operations','clarification_target'=>null,
+                'query_type'=>null,'metric'=>null,'start_date'=>null,'end_date'=>null,
+                'periods'=>[['period_id'=>'p1','start_date'=>'2025-01-01','end_date'=>'2025-01-07']],
+                'operations'=>[['operation_id'=>'op1','operation'=>'aggregate','metric'=>'blood_glucose','period_id'=>'p1']],
+            ],200);
+            if ($path==='/api/v2/analytics') return Http::response([],500);
+            return Http::response([],500);
+        });
+
+        $response=$this->actingAs($actor)->postJson('/api/v1/patient-profiles/'.$patient->id.'/assistant',[
+            'message'=>'ما متوسط السكر خلال الفترة من 1 إلى 7 يناير 2025؟',
+        ]);
+        $response->assertOk()->assertJsonPath('status','error')->assertJsonPath('error_category','unavailable');
+        Log::shouldHaveReceived('warning')->with('intelligence.analytics_v2.upstream_failure', Mockery::on(
+            static fn(array $context):bool => ($context['category']??null)==='http_status'
+                && ($context['http_status']??null)===500
+                && count(array_intersect(array_keys($context),['category','http_status','correlation_id']))===count($context),
+        ));
+        Log::shouldHaveReceived('warning')->with('intelligence.assistant.pipeline_failure', Mockery::on(
+            static fn(array $context):bool => ($context['stage']??null)==='analytics_operations_or_response'
+                && ($context['category']??null)==='runtime'
+                && ($context['exception_class']??null)===\RuntimeException::class
+                && isset($context['correlation_id'])
+                && count(array_intersect(array_keys($context),['stage','category','exception_class','correlation_id']))===count($context),
+        ));
     }
 
     public function test_no_data_and_insufficient_data_are_successful_operation_outcomes(): void

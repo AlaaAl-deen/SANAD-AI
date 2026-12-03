@@ -539,6 +539,143 @@ def _explicit_requested_period(
     return (as_of_date - timedelta(days=6)).isoformat(), as_of_date.isoformat()
 
 
+def _explicit_day_ranges(question: str, as_of: str | None) -> list[tuple[str, str]] | None:
+    """Parse explicit Arabic `من day إلى day month [year]` ranges.
+
+    `None` means the question did not contain this syntax; an empty list means
+    it did, but its bounds could not be resolved safely.
+    """
+    tokens = _intent_tokens(question)
+    matches: list[tuple[int, int, int, int]] = []
+    for index in range(len(tokens) - 3):
+        if (tokens[index] == "من" and tokens[index + 1].isdigit()
+            and tokens[index + 2] in {"الى", "لـ"} and tokens[index + 3].isdigit()):
+            matches.append((index, index + 1, index + 3, int(tokens[index + 3])))
+    if not matches:
+        return None
+    if as_of is None:
+        return []
+
+    as_of_date = date.fromisoformat(as_of)
+    all_months = [token for token in tokens if token in _ARABIC_MONTHS]
+    all_years = [int(token) for token in tokens if re.fullmatch(r"\d{4}", token)]
+    if len(set(all_years)) > 1:
+        return []
+    default_year = all_years[0] if all_years else as_of_date.year
+    resolved: list[tuple[str, str]] = []
+    for position, (_, start_index, end_index, end_day) in enumerate(matches):
+        next_range = matches[position + 1][0] if position + 1 < len(matches) else len(tokens)
+        segment = tokens[end_index + 1:next_range]
+        months = [token for token in segment if token in _ARABIC_MONTHS]
+        if len(months) != 1:
+            if months or len(set(all_months)) != 1:
+                return []
+            month_token = all_months[0]
+        else:
+            month_token = months[0]
+        local_years = [int(token) for token in segment if re.fullmatch(r"\d{4}", token)]
+        year = local_years[0] if local_years else default_year
+        try:
+            start = date(year, _ARABIC_MONTHS[month_token], int(tokens[start_index]))
+            end = date(year, _ARABIC_MONTHS[month_token], end_day)
+        except ValueError:
+            return []
+        if start > end or end > as_of_date or (end - start).days >= 90:
+            return []
+        resolved.append((start.isoformat(), end.isoformat()))
+    return resolved
+
+
+def approved_explicit_period_operation_plan(
+    question: str, as_of: str | None,
+) -> AssistantTurnPlan | None:
+    """Build narrow deterministic aggregate, comparison, or trend plans."""
+    tokens = _intent_tokens(question)
+    token_set = set(tokens)
+    parsed_ranges = _explicit_day_ranges(question, as_of)
+    glucose_terms = _normalized_terms({"سكر", "السكر", "جلوكوز", "الجلوكوز", "غلوكوز", "الغلوكوز", "glucose"})
+    pressure_terms = _normalized_terms({"ضغط", "الضغط", "ضغط الدم", "blood pressure"})
+    metrics = [metric for metric, terms in (("blood_glucose", glucose_terms), ("blood_pressure", pressure_terms))
+        if _contains_normalized_term(tokens, terms)]
+    has_day_range = parsed_ranges is not None
+    if has_day_range and not parsed_ranges:
+        return _unsupported_turn_plan()
+    date_ranges = parsed_ranges or []
+
+    comparison_terms = _normalized_terms({"قارن", "مقارنة", "قارنها", "قارنهم", "بين الفترتين"})
+    trend_terms = _normalized_terms({"اتجاه", "الاتجاه", "اتجاهات", "الاتجاهات", "مسار", "مسارها"})
+    is_comparison = bool(token_set.intersection(comparison_terms))
+    is_trend = bool(token_set.intersection(trend_terms))
+    if not has_day_range and not is_trend:
+        return None
+    if len(metrics) != 1 or (is_comparison and is_trend):
+        return _unsupported_turn_plan()
+
+    if is_comparison:
+        if len(date_ranges) != 2:
+            return _period_clarification_plan()
+        (baseline_start, baseline_end), (current_start, current_end) = date_ranges
+        baseline_start_date, baseline_end_date = date.fromisoformat(baseline_start), date.fromisoformat(baseline_end)
+        current_start_date, current_end_date = date.fromisoformat(current_start), date.fromisoformat(current_end)
+        if (baseline_end_date >= current_start_date
+            or (baseline_end_date - baseline_start_date).days != (current_end_date - current_start_date).days):
+            return _unsupported_turn_plan()
+        return AssistantTurnPlan.model_validate({
+            "status": "planned", "plan_type": "analytics_operations",
+            "query_type": None, "metric": None, "start_date": None, "end_date": None,
+            "periods": [
+                {"period_id": "baseline_period", "start_date": baseline_start, "end_date": baseline_end},
+                {"period_id": "comparison_period", "start_date": current_start, "end_date": current_end},
+            ],
+            "operations": [{"operation_id": "period_comparison", "operation": "comparison",
+                "metric": metrics[0], "baseline_period_id": "baseline_period",
+                "comparison_period_id": "comparison_period"}],
+        })
+
+    if is_trend:
+        if len(date_ranges) > 1:
+            return _unsupported_turn_plan()
+        period = date_ranges[0] if date_ranges else _named_month_period(tokens, as_of)
+        if period is None:
+            return _period_clarification_plan()
+        period_start, period_end = date.fromisoformat(period[0]), date.fromisoformat(period[1])
+        period_days = (period_end - period_start).days + 1
+        if period_days % 2:
+            return _unsupported_turn_plan()
+        half_days = period_days // 2
+        baseline_end = period_start + timedelta(days=half_days - 1)
+        comparison_start = baseline_end + timedelta(days=1)
+        baseline_id, comparison_id = "trend_baseline", "trend_comparison"
+        return AssistantTurnPlan.model_validate({
+            "status": "planned", "plan_type": "analytics_operations",
+            "query_type": None, "metric": None, "start_date": None, "end_date": None,
+            "periods": [
+                {"period_id": baseline_id, "start_date": period_start.isoformat(), "end_date": baseline_end.isoformat()},
+                {"period_id": comparison_id, "start_date": comparison_start.isoformat(), "end_date": period_end.isoformat()},
+            ],
+            # V2 comparison applies the existing date-distinct trend rules to
+            # two independent, equal-duration chronological halves.
+            "operations": [{"operation_id": "chronological_trend", "operation": "comparison",
+                "metric": metrics[0], "baseline_period_id": baseline_id,
+                "comparison_period_id": comparison_id}],
+        })
+
+    if len(date_ranges) != 1:
+        return _unsupported_turn_plan() if len(date_ranges) > 1 else None
+    statistic = _explicit_metric_statistic(question)
+    if statistic is None or statistic[0] != metrics[0]:
+        return _unsupported_turn_plan()
+    operation = "aggregate" if statistic[1] == "aggregate" else "extrema"
+    period_id = "requested_period"
+    return AssistantTurnPlan.model_validate({
+        "status": "planned", "plan_type": "analytics_operations",
+        "query_type": None, "metric": None, "start_date": None, "end_date": None,
+        "periods": [{"period_id": period_id, "start_date": date_ranges[0][0], "end_date": date_ranges[0][1]}],
+        "operations": [{"operation_id": "requested_statistic", "operation": operation,
+            "metric": metrics[0], "period_id": period_id}],
+    })
+
+
 def explicit_health_status_metric(question: str) -> str | None:
     """Return the explicitly named metric for a simple qualitative question."""
     tokens = _intent_tokens(question)
@@ -885,6 +1022,11 @@ class AssistantPlanner:
             raise PlannerUnavailableError("planner unavailable")
         if is_emergency_related_question(request.question):
             return _education_turn_plan()
+        explicit_period_plan = approved_explicit_period_operation_plan(
+            request.question, request.context.as_of,
+        )
+        if explicit_period_plan is not None:
+            return explicit_period_plan
         follow_up = approved_glucose_weekly_follow_up_plan(
             request.question, request.context.as_of, request.context.timezone,
             request.context.follow_up_reference,
@@ -969,7 +1111,10 @@ class AssistantPlanner:
             "or a strict analytics_operations plan using only aggregate, extrema, daily_series, missing_days, comparison "
             "for blood_glucose or blood_pressure. Use at most 8 operations and 4 unique periods; period IDs and operation IDs "
             "must be unique, and every period must be referenced. Periods are inclusive local calendar dates, at most 90 days, "
-            "ending no later than context.as_of. Comparisons require chronologically ordered, non-overlapping equal-duration periods. "
+            "ending no later than context.as_of. Preserve every explicit day/month/year boundary exactly; never expand a partial-month range to the whole month. "
+            "For a comparison question with two explicit periods, use one comparison operation referencing both periods in chronological order. "
+            "For trend or direction questions within one even-length period, compare its first and second equal-duration chronological halves using one comparison operation. "
+            "Comparisons require chronologically ordered, non-overlapping equal-duration periods. "
             "An education plan contains only status and plan_type; do not add any other property. "
             "A clear request to retrieve a previously recorded reading is a retrieval request, not a diagnosis or assessment. "
             "Questions asking whether a personal reading is normal, requesting diagnosis, current health judgment, or treatment must be ambiguous, "

@@ -143,6 +143,40 @@ def test_blood_pressure_aggregate_preserves_null_pulse_semantics():
     assert data.blood_pressure.pulse.mean == "70.00"
 
 
+def test_partial_november_period_uses_inclusive_local_start_and_exclusive_next_day_boundary():
+    payload = valid_request()
+    payload["as_of"] = "2026-12-01T00:00:00Z"
+    payload["periods"] = [{
+        "period_id": "november_first_half",
+        "window": {"start_utc": "2026-10-31T21:00:00Z", "end_utc": "2026-11-15T21:00:00Z"},
+    }]
+    payload["reading_sets"] = [{
+        "reading_set_id": "r_first_half", "period_id": "november_first_half",
+        "blood_pressure_readings": [
+            pressure("2026-10-31T21:00:00Z", 120, 80, 70, 71),
+            pressure("2026-11-08T08:00:00Z", 124, 82, 72, 72),
+            pressure("2026-11-15T20:59:59Z", 130, 86, 74, 73),
+        ],
+        "blood_glucose_readings": [],
+    }]
+    payload["operations"] = [{
+        "operation_id": "bp_first_half", "operation": "aggregate", "metric": "blood_pressure",
+        "period_id": "november_first_half", "reading_set_id": "r_first_half",
+    }]
+    result = calculate_analytics_v2(AnalyticsV2Request.model_validate(payload)).results[0]
+    assert result.status == "completed"
+    assert result.periods[0].start_utc.isoformat() == "2026-10-31T21:00:00+00:00"
+    assert result.periods[0].end_utc.isoformat() == "2026-11-15T21:00:00+00:00"
+    assert result.data.blood_pressure.systolic.reading_count == 3
+    assert result.data.blood_pressure.systolic.mean == "124.67"
+
+    payload["reading_sets"][0]["blood_pressure_readings"].append(
+        pressure("2026-11-15T21:00:00Z", 150, 95, 80, 74),
+    )
+    with pytest.raises(ValidationError, match="within its associated period"):
+        AnalyticsV2Request.model_validate(payload)
+
+
 def test_blood_pressure_extrema_return_component_specific_source_readings():
     payload = valid_request()
     payload["operations"] = [
@@ -304,6 +338,35 @@ def test_comparison_with_insufficient_distinct_dates_is_explicit():
     assert result.status == "insufficient_data"
     assert result.data.blood_glucose_change.status == "insufficient_data"
     assert result.data.blood_glucose_change.difference is None
+
+
+def test_blood_pressure_comparison_calculates_each_period_separately_and_requires_distinct_dates_for_trend():
+    payload = comparison_request()
+    payload["operations"] = [payload["operations"][1]]
+    payload["reading_sets"][0]["blood_pressure_readings"] = [
+        pressure("2026-11-18T08:00:00Z", 120, 80, 70, 61),
+        pressure("2026-11-19T08:00:00Z", 122, 82, 72, 62),
+    ]
+    payload["reading_sets"][1]["blood_pressure_readings"] = [
+        pressure("2026-11-20T08:00:00Z", 130, 90, 74, 63),
+        pressure("2026-11-21T08:00:00Z", 132, 92, 76, 64),
+    ]
+    result = calculate_analytics_v2(AnalyticsV2Request.model_validate(payload)).results[0]
+    assert result.status == "completed"
+    assert result.data.baseline.blood_pressure.systolic.mean == "121.00"
+    assert result.data.comparison.blood_pressure.systolic.mean == "131.00"
+    assert result.data.systolic_change.difference == "10.00"
+    assert result.data.systolic_change.direction == "higher"
+
+    # Two readings on one local day are not enough to establish a trend.
+    payload["reading_sets"][0]["blood_pressure_readings"] = [
+        pressure("2026-11-18T08:00:00Z", 120, 80, 70, 65),
+        pressure("2026-11-18T09:00:00Z", 122, 82, 72, 66),
+    ]
+    result = calculate_analytics_v2(AnalyticsV2Request.model_validate(payload)).results[0]
+    assert result.status == "insufficient_data"
+    assert result.data.systolic_change.status == "insufficient_data"
+    assert result.data.systolic_change.difference is None
 
 
 def test_weekly_glucose_comparison_with_as_of_aligned_windows_is_complete_and_equal_duration():
