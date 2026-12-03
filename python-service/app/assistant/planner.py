@@ -7,6 +7,7 @@ import unicodedata
 from datetime import date, timedelta
 from pydantic import ValidationError
 from app.assistant.schemas import AssistantPlanRequest, AssistantQueryPlan, AssistantTurnPlan
+from app.assistant.conversational_handler import standalone_social_reply
 from app.providers.base import ProviderError, ProviderRequest, TextGenerationProvider
 
 _SCHEMA = {"type":"object","properties":{
@@ -1020,6 +1021,9 @@ class AssistantPlanner:
     async def plan_turn(self, request: AssistantPlanRequest) -> AssistantTurnPlan:
         if not self.enabled or self.provider is None:
             raise PlannerUnavailableError("planner unavailable")
+        social_reply = standalone_social_reply(request.question)
+        if social_reply is not None:
+            return AssistantTurnPlan.model_validate({"status": "planned", "plan_type": "conversational", "conversational_response": social_reply})
         if is_emergency_related_question(request.question):
             return _education_turn_plan()
         explicit_period_plan = approved_explicit_period_operation_plan(

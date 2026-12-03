@@ -66,6 +66,61 @@ final class GeneralHealthEducationFlowTest extends TestCase
         Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), '/analytics'));
     }
 
+    public function test_standalone_greeting_returns_local_conversational_response_without_retrieval_or_generation(): void
+    {
+        $this->actingAs($this->completeUser());
+        Http::fake(['*assistant/plan' => Http::response([
+            'status' => 'planned', 'plan_type' => 'conversational',
+            'conversational_response' => 'وعليكم السلام ورحمة الله وبركاته',
+        ], 200)]);
+        $healthQueries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
+            if (str_contains($query->sql, 'blood_pressure_readings') || str_contains($query->sql, 'blood_glucose_readings')) $healthQueries[] = $query->sql;
+        });
+
+        $response = $this->postJson($this->url(), ['message' => 'السلام عليكم']);
+
+        $response->assertOk()->assertJsonPath('status', 'completed')
+            ->assertJsonPath('explanation', 'وعليكم السلام ورحمة الله وبركاته')
+            ->assertJsonPath('facts', [])->assertJsonPath('referenced_fact_ids', []);
+        $this->assertSame([], $healthQueries);
+        Http::assertSentCount(1);
+        Http::assertNotSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant'));
+    }
+
+    public function test_mixed_social_health_question_keeps_legacy_planning_path(): void
+    {
+        $this->actingAs($this->completeUser());
+        Http::fake(['*assistant/plan' => Http::response($this->ambiguousPlan(), 200)]);
+
+        $this->postJson($this->url(), ['message' => 'السلام عليكم، كم كان ضغطي أمس?'])
+            ->assertOk()->assertJsonPath('error_category', 'unsupported_input');
+        Http::assertSentCount(1);
+        Http::assertSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v2/assistant/plan')
+            && $request->data()['question'] === 'السلام عليكم، كم كان ضغطي أمس?');
+        Http::assertNotSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant'));
+    }
+
+    public function test_malformed_conversational_plan_fails_safely_without_retrieval_or_generation(): void
+    {
+        $this->actingAs($this->completeUser());
+        Http::fake(['*assistant/plan' => Http::response([
+            'status' => 'planned', 'plan_type' => 'conversational',
+        ], 200)]);
+        $healthQueries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$healthQueries): void {
+            if (str_contains($query->sql, 'blood_pressure_readings') || str_contains($query->sql, 'blood_glucose_readings')) $healthQueries[] = $query->sql;
+        });
+
+        $response = $this->postJson($this->url(), ['message' => 'السلام عليكم']);
+
+        $response->assertOk()->assertJsonPath('status', 'error')->assertJsonPath('error_category', 'unavailable')
+            ->assertJsonPath('explanation', null);
+        $this->assertSame([], $healthQueries);
+        Http::assertSentCount(1);
+        Http::assertNotSent(static fn (Request $request): bool => str_ends_with($request->url(), '/api/v1/assistant'));
+    }
+
     public function test_education_response_failure_does_not_fall_through_to_retrieval_or_ai03(): void
     {
         $this->actingAs($this->completeUser());

@@ -19,6 +19,7 @@ from app.assistant.planner import (
     matches_glucose_weekly_follow_up_intent,
 )
 from app.assistant.schemas import AssistantFact, AssistantPlanRequest, AssistantTurnPlan
+from app.assistant.conversational_handler import standalone_social_reply
 
 
 def _valid_plan():
@@ -34,6 +35,76 @@ def test_turn_plan_accepts_bounded_analytics_operation_variant():
     result=AssistantTurnPlan.model_validate(_valid_plan())
     assert result.plan_type == "analytics_operations"
     assert len(result.operations) == 1
+
+
+@pytest.mark.parametrize(("message", "expected"), [
+    ("السلام عليكم", "وعليكم السلام ورحمة الله وبركاته"),
+    ("شكراً لك", "العفو، يسعدني مساعدتك"),
+    ("مع السلامة", "في أمان الله"),
+])
+def test_standalone_social_messages_have_local_replies(message, expected):
+    assert standalone_social_reply(message) == expected
+
+
+@pytest.mark.parametrize("message", [
+    "السلام عليكم، كم كان ضغطي أمس؟",
+    "صباح الخير، ما أسباب السكري من النوع الثاني؟",
+    "شكراً، ما آخر قراءة للسكر؟",
+])
+def test_mixed_social_and_health_messages_are_not_consumed_as_social(message):
+    assert standalone_social_reply(message) is None
+    request = AssistantPlanRequest.model_validate({
+        "request_id": "123e4567-e89b-42d3-a456-426614174000", "question": message,
+        "context": {"timezone": "Asia/Aden", "as_of": "2026-11-30"},
+    })
+    assert request.question == message
+    class DeterministicProvider:
+        calls = []
+        async def generate(self, request):
+            from types import SimpleNamespace
+            self.calls.append(request)
+            return SimpleNamespace(content={
+                "status": "planned", "plan_type": "legacy", "clarification_target": None,
+                "query_type": "latest_reading", "metric": "blood_glucose" if "السكر" in message else "blood_pressure",
+                "start_date": None, "end_date": None, "periods": [], "operations": [],
+            })
+    provider = DeterministicProvider()
+    coroutine = AssistantPlanner(provider, enabled=True).plan_turn(request)
+    with pytest.raises(StopIteration) as result:
+        coroutine.send(None)
+    assert result.value.value.plan_type != "conversational"
+    assert all(message in call.task_input for call in provider.calls)
+
+
+def test_conversational_plan_has_additive_serialization_and_legacy_shape_is_unchanged():
+    social = AssistantTurnPlan.model_validate({
+        "status": "planned", "plan_type": "conversational",
+        "conversational_response": "وعليكم السلام ورحمة الله وبركاته",
+    })
+    assert social.model_dump() == {
+        "status": "planned", "plan_type": "conversational",
+        "conversational_response": "وعليكم السلام ورحمة الله وبركاته",
+    }
+    legacy = AssistantTurnPlan.model_validate({
+        "status": "planned", "plan_type": "legacy", "query_type": "latest_reading",
+        "metric": "blood_pressure", "start_date": None, "end_date": None,
+        "periods": [], "operations": [],
+    })
+    assert "conversational_response" not in legacy.model_dump()
+
+
+@pytest.mark.parametrize("payload", [
+    {"status": "planned", "plan_type": "conversational"},
+    {"status": "planned", "plan_type": "conversational", "conversational_response": ""},
+    {"status": "planned", "plan_type": "conversational", "conversational_response": " "},
+    {"status": "planned", "plan_type": "conversational", "conversational_response": "x" * 501},
+    {"status": "planned", "plan_type": "unknown", "conversational_response": "hello"},
+    {"status": "completed", "plan_type": "conversational", "conversational_response": "hello"},
+    {"status": "planned", "plan_type": "conversational", "conversational_response": "hello", "query_type": "latest_reading"},
+])
+def test_malformed_conversational_plan_payloads_are_rejected(payload):
+    with pytest.raises(ValidationError):
+        AssistantTurnPlan.model_validate(payload)
 
 
 @pytest.mark.parametrize(("question", "metric", "start", "end"), [

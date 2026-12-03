@@ -186,6 +186,13 @@ final class AssistantServiceClient
         if (! is_array($data) || ! is_string($data['status'] ?? null)
             || ! in_array($data['status'], ['planned','ambiguous','unsupported'], true)
             ) throw $this->invalidResponse();
+        if (($data['status'] ?? null) === 'planned' && ($data['plan_type'] ?? null) === 'conversational') {
+            if (array_diff(array_keys($data), ['status','plan_type','conversational_response']) !== []
+                || array_diff(['status','plan_type','conversational_response'], array_keys($data)) !== []
+                || ! is_string($data['conversational_response']) || trim($data['conversational_response']) === ''
+                || mb_strlen($data['conversational_response']) > 500) throw $this->invalidResponse();
+            return $data;
+        }
         if (($data['status'] ?? null) === 'planned' && ($data['plan_type'] ?? null) === 'education') {
             if (array_diff(array_keys($data), ['status','plan_type']) !== []
                 || array_diff(['status','plan_type'], array_keys($data)) !== []) throw $this->invalidResponse();

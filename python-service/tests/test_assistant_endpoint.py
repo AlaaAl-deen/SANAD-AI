@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.assistant.schemas import AssistantResponse, AssistantStatus, EducationResponse
+from app.assistant.schemas import AssistantResponse, AssistantStatus, AssistantTurnPlan, EducationResponse
+from app.assistant.planner import AssistantPlanner
 from app.core.config import Settings
 from app.main import create_app
 from app.providers.base import ProviderError, ProviderErrorCategory, ProviderRequest, ProviderResult
@@ -95,6 +96,75 @@ async def test_valid_authenticated_request_returns_validated_assistant_response(
     assert "Asia/Riyadh" not in caplog.text
     assert result.explanation not in caplog.text
     assert application.state.text_generation_provider is None
+
+
+@pytest.mark.parametrize(("message", "expected"), [
+    ("السلام عليكم", "وعليكم السلام ورحمة الله وبركاته"),
+    ("شكراً لك", "العفو، يسعدني مساعدتك"),
+    ("مع السلامة", "في أمان الله"),
+])
+async def test_standalone_social_plan_endpoint_returns_local_conversational_contract_without_provider(
+    message, expected, monkeypatch,
+):
+    async def forbidden_legacy_plan(self, request):
+        raise AssertionError("legacy planner must not be called for a standalone social message")
+
+    monkeypatch.setattr(AssistantPlanner, "plan", forbidden_legacy_plan)
+    provider = FakeProvider()
+    async with enabled_client(provider) as (application, client):
+        response = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": message,
+            "context": {"timezone": "Asia/Riyadh", "as_of": "2026-11-25"},
+        })
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "planned",
+        "plan_type": "conversational",
+        "conversational_response": expected,
+    }
+    result = AssistantTurnPlan.model_validate_json(response.text)
+    assert result.plan_type == "conversational"
+    assert result.conversational_response == expected
+    assert result.query_type is None
+    assert result.metric is None
+    assert result.periods == []
+    assert result.operations == []
+    assert provider.calls == []
+    assert application.state.text_generation_provider is None
+
+
+@pytest.mark.parametrize("message", [
+    "السلام عليكم، كم كان ضغطي أمس؟",
+    "صباح الخير، ما أسباب السكري من النوع الثاني؟",
+    "شكراً، ما آخر قراءة للسكر؟",
+])
+async def test_mixed_social_health_endpoint_preserves_original_and_returns_non_conversational_plan(message, monkeypatch):
+    received = []
+
+    async def deterministic_health_plan(self, request):
+        received.append(request.question)
+        return AssistantTurnPlan.model_validate({
+            "status": "planned", "plan_type": "legacy", "query_type": "latest_reading",
+            "metric": "blood_glucose" if "السكر" in request.question else "blood_pressure",
+            "start_date": None, "end_date": None, "periods": [], "operations": [],
+        })
+
+    monkeypatch.setattr(AssistantPlanner, "plan_turn", deterministic_health_plan)
+    provider = FakeProvider()
+    async with enabled_client(provider) as (_, client):
+        response = await client.post("/api/v2/assistant/plan", json={
+            "request_id": REQUEST_ID,
+            "question": message,
+            "context": {"timezone": "Asia/Riyadh", "as_of": "2026-11-25"},
+        })
+
+    assert response.status_code == 200
+    assert response.json()["plan_type"] == "legacy"
+    assert "conversational_response" not in response.json()
+    assert received == [message]
+    assert provider.calls == []
 
 
 async def test_endpoint_reuses_one_lifecycle_managed_provider_for_multiple_requests():

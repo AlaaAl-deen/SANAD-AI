@@ -536,7 +536,8 @@ class AssistantTurnPlan(StrictModel):
     """Additive single-turn envelope; legacy query fields retain their old shape."""
 
     status: Literal["planned", "ambiguous", "unsupported"]
-    plan_type: Literal["legacy", "analytics_operations", "education"] | None
+    plan_type: Literal["legacy", "analytics_operations", "education", "conversational"] | None
+    conversational_response: str | None = Field(default=None, min_length=1, max_length=500)
     clarification_target: Literal["period"] | None = None
     query_type: Literal["latest_reading", "period_readings", "statistics", "medication_list", "medication_schedule", "dose_occurrence_history", "upcoming_occurrences", "medication_reminder_status"] | None = None
     metric: Literal["blood_pressure", "blood_glucose"] | None = None
@@ -550,7 +551,7 @@ class AssistantTurnPlan(StrictModel):
         required_fields = {
             "status", "plan_type", "query_type", "metric", "start_date", "end_date", "periods", "operations",
         }
-        if self.plan_type != "education" and self.model_fields_set not in (
+        if self.plan_type not in {"education", "conversational"} and self.model_fields_set not in (
             required_fields, required_fields | {"clarification_target"},
         ):
             raise ValueError("non-education turn plans require the complete plan envelope")
@@ -567,6 +568,11 @@ class AssistantTurnPlan(StrictModel):
         if self.plan_type == "education":
             if self.model_fields_set != {"status", "plan_type"}:
                 raise ValueError("education plan cannot contain retrieval details")
+            return self
+        if self.plan_type == "conversational":
+            if (self.model_fields_set != {"status", "plan_type", "conversational_response"}
+                or self.status != "planned" or not self.conversational_response.strip()):
+                raise ValueError("conversational result requires only a local response")
             return self
         if self.plan_type == "legacy":
             if self.periods or self.operations:
@@ -613,6 +619,9 @@ class AssistantTurnPlan(StrictModel):
         data = handler(self)
         if self.status == "planned" and self.plan_type == "education":
             return {"status": self.status, "plan_type": self.plan_type}
+        if self.status == "planned" and self.plan_type == "conversational":
+            return {"status": self.status, "plan_type": self.plan_type, "conversational_response": self.conversational_response}
+        data.pop("conversational_response", None)
         if self.clarification_target is None:
             data.pop("clarification_target", None)
         return data

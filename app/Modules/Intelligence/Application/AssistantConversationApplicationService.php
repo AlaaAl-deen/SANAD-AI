@@ -95,6 +95,18 @@ final class AssistantConversationApplicationService
             );
         }
 
+        if (($plan['plan_type'] ?? null) === 'conversational') {
+            return [
+                'request_id' => $id,
+                'status' => 'completed',
+                'language' => 'ar',
+                'facts' => [],
+                'explanation' => $plan['conversational_response'],
+                'referenced_fact_ids' => [],
+                'error_category' => null,
+            ];
+        }
+
         // Education is a fact-free path. It must exit before analytics plan
         // validation, patient authorization for reading access, or retrieval.
         if (($plan['plan_type'] ?? null) === 'education') {
