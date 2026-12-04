@@ -4,6 +4,7 @@ namespace App\Modules\UserManagement\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Modules\UserManagement\Application\PersonalProfileManager;
+use App\Modules\Telegram\Application\TelegramAccountLinkingService;
 use App\Modules\UserManagement\Domain\ProfileCompletionUnavailable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -14,7 +15,7 @@ use Throwable;
 
 class PersonalProfileController extends Controller
 {
-    public function show(Request $request, PersonalProfileManager $profiles): View|JsonResponse
+    public function show(Request $request, PersonalProfileManager $profiles, TelegramAccountLinkingService $telegramLinking): View|JsonResponse
     {
         $profile = $profiles->getForUser((int) $request->user()->getAuthIdentifier());
 
@@ -22,10 +23,17 @@ class PersonalProfileController extends Controller
             return response()->json(['profile' => $this->profilePayload($profile)]);
         }
 
+        $userId = (int) $request->user()->getAuthIdentifier();
+        $telegramLinked = $telegramLinking->linked($userId);
+        $telegramPendingExpiresAt = $telegramLinked ? null : $telegramLinking->pendingExpiresAt($userId);
+
         return view('user-management::profile.show', [
             'profile' => $profile,
             'completionPage' => $request->routeIs('usermanagement.profile.completion.show'),
             'selectedRoles' => $profile->roleSelections->pluck('role')->all(),
+            'telegramLinked' => $telegramLinked,
+            'telegramPendingExpiresAt' => $telegramPendingExpiresAt,
+            'telegramLinkExpired' => $telegramPendingExpiresAt?->isPast() ?? false,
         ]);
     }
 

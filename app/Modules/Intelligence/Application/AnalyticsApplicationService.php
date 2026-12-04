@@ -17,7 +17,7 @@ use Illuminate\Support\Str;
 use RuntimeException;
 
 /** Authorized orchestration for building and submitting one analytics request. */
-final class AnalyticsApplicationService
+final class AnalyticsApplicationService implements AnalyticsConversationReceiver
 {
     private const MAX_ANALYSIS_LOCAL_DAYS = 365;
 

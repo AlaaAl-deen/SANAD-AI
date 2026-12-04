@@ -24,7 +24,7 @@ use RuntimeException;
 use Throwable;
 
 /** Orchestrates one request-scoped assistant conversation over authorized facts. */
-final class AssistantConversationApplicationService
+final class AssistantConversationApplicationService implements AssistantConversationReceiver
 {
     public function __construct(
         private readonly HealthReadingManager $access,

@@ -56,12 +56,18 @@ final class AssistantConversationRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'message' => ['required', 'string', 'max:1000', 'regex:/\p{Arabic}/u'],
+            'message' => self::messageRules(),
             'start_date' => ['sometimes', 'required_with:end_date', 'string', 'date_format:Y-m-d'],
             'end_date' => ['sometimes', 'required_with:start_date', 'string', 'date_format:Y-m-d', 'after_or_equal:start_date'],
             'timezone' => ['sometimes', 'string', 'max:64'],
             'context_token' => ['sometimes', 'string', 'max:2048'],
         ];
+    }
+
+    /** Reused by Telegram, which feeds the same validated assistant input contract. */
+    public static function messageRules(): array
+    {
+        return ['required', 'string', 'max:1000', 'regex:/\p{Arabic}/u'];
     }
 
     public function withValidator(Validator $validator): void

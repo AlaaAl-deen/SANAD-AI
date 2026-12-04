@@ -4,12 +4,12 @@ namespace App\Modules\HealthData\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Modules\HealthData\Application\HealthReadingManager;
+use App\Modules\HealthData\Application\HealthReadingValidationRules;
 use App\Modules\HealthData\Application\MeasurementTimestampResolver;
 use App\Modules\HealthData\Models\BloodGlucoseReading;
 use App\Modules\HealthData\Models\BloodPressureReading;
 use InvalidArgumentException;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 final class HealthDataController extends Controller
@@ -54,14 +54,7 @@ final class HealthDataController extends Controller
 
     public function storePressure(Request $request, int $patientProfile)
     {
-        $data = $request->validate([
-            'systolic' => ['required', 'integer', 'min:1', 'max:65535'],
-            'diastolic' => ['required', 'integer', 'min:1', 'max:65535'],
-            'pulse' => ['nullable', 'integer', 'min:1', 'max:65535'],
-            'measured_at' => ['required', 'string', 'max:25'],
-            'measured_at_timezone' => ['required', 'string', 'max:64'],
-            'notes' => ['nullable', 'string', 'max:5000'],
-        ]);
+        $data = $request->validate(HealthReadingValidationRules::pressureStore());
         $this->validateMeasurementTimestamp($data);
         $item = $this->manager->recordPressure($request->user(), $patientProfile, $data);
 
@@ -70,14 +63,7 @@ final class HealthDataController extends Controller
 
     public function storeGlucose(Request $request, int $patientProfile)
     {
-        $data = $request->validate([
-            'value' => ['required', 'numeric', 'gt:0', 'decimal:0,3'],
-            'unit' => ['required', Rule::in(['mg/dL', 'mmol/L'])],
-            'context' => ['nullable', Rule::in(['fasting', 'after_meal', 'random', 'unspecified'])],
-            'measured_at' => ['required', 'string', 'max:25'],
-            'measured_at_timezone' => ['required', 'string', 'max:64'],
-            'notes' => ['nullable', 'string', 'max:5000'],
-        ]);
+        $data = $request->validate(HealthReadingValidationRules::glucoseStore());
         $this->validateMeasurementTimestamp($data);
         $item = $this->manager->recordGlucose($request->user(), $patientProfile, $data);
 
@@ -103,8 +89,8 @@ final class HealthDataController extends Controller
         }
 
         $rules = $type === 'blood-pressure'
-            ? ['systolic' => ['sometimes', 'required', 'integer', 'min:1', 'max:65535'], 'diastolic' => ['sometimes', 'required', 'integer', 'min:1', 'max:65535'], 'pulse' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:65535'], 'notes' => ['sometimes', 'nullable', 'string', 'max:5000']]
-            : ['value' => ['sometimes', 'required', 'numeric', 'gt:0', 'decimal:0,3'], 'unit' => ['sometimes', 'required', Rule::in(['mg/dL', 'mmol/L'])], 'context' => ['sometimes', 'required', Rule::in(['fasting', 'after_meal', 'random', 'unspecified'])], 'notes' => ['sometimes', 'nullable', 'string', 'max:5000']];
+            ? HealthReadingValidationRules::pressureCorrection()
+            : HealthReadingValidationRules::glucoseCorrection();
         $rules += [
             'measured_at' => ['sometimes', 'required', 'string', 'max:25'],
             'measured_at_timezone' => ['sometimes', 'required', 'string', 'max:64'],

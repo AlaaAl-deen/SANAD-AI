@@ -9,6 +9,7 @@ use App\Modules\Intelligence\Providers\IntelligenceServiceProvider;
 use App\Modules\MedicationAdherence\Providers\MedicationAdherenceServiceProvider;
 use App\Modules\MedicationManagement\Providers\MedicationManagementServiceProvider;
 use App\Modules\Notifications\Providers\NotificationsServiceProvider;
+use App\Modules\Telegram\Providers\TelegramServiceProvider;
 use App\Modules\UserManagement\Providers\UserManagementServiceProvider;
 use App\Providers\AppServiceProvider;
 use App\Shared\UI\Providers\SharedUiServiceProvider;
@@ -19,6 +20,7 @@ return [
     AuditServiceProvider::class,
     AccessControlServiceProvider::class,
     NotificationsServiceProvider::class,
+    TelegramServiceProvider::class,
     IdentityServiceProvider::class,
     UserManagementServiceProvider::class,
     CareNetworkServiceProvider::class,

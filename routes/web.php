@@ -7,6 +7,7 @@ use App\Modules\CareNetwork\Http\Controllers\CareRelationshipController;
 use App\Modules\Identity\Http\Controllers\LoginController;
 use App\Modules\Identity\Http\Controllers\PasswordController;
 use App\Modules\Identity\Http\Controllers\RegistrationController;
+use App\Modules\Telegram\Http\Controllers\TelegramAccountLinkController;
 use App\Modules\Notifications\Http\Controllers\InAppNotificationController;
 use App\Modules\UserManagement\Http\Controllers\AdministrativeProfileController;
 use App\Modules\UserManagement\Http\Controllers\CaregiverProfileController;
@@ -47,6 +48,9 @@ Route::middleware(['auth', 'account.active', 'profile.complete'])->group(functio
     Route::post('/notifications/read-all', [InAppNotificationController::class, 'markAllRead'])->name('notifications.read-all');
 
     Route::get('/profile', [PersonalProfileController::class, 'show'])->name('usermanagement.profile.show');
+    Route::post('/profile/telegram/link', [TelegramAccountLinkController::class, 'start'])->middleware('throttle:identity-password-reset')->name('telegram.link.start');
+    Route::post('/profile/telegram/link/cancel', [TelegramAccountLinkController::class, 'cancel'])->name('telegram.link.cancel');
+    Route::delete('/profile/telegram/link', [TelegramAccountLinkController::class, 'unlink'])->name('telegram.link.destroy');
     Route::put('/profile', [PersonalProfileController::class, 'update'])->name('usermanagement.profile.update');
     Route::get('/profile/completion', [PersonalProfileController::class, 'show'])->name('usermanagement.profile.completion.show');
     Route::post('/profile/phones', [PersonalProfileController::class, 'addPhone'])->name('usermanagement.profile.phones.store');

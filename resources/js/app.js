@@ -3,10 +3,12 @@ import { initializeHealthReadingTimestampForms } from './health-data/reading-for
 import { formatUtcDatabaseDateTime } from './health-data/timestamp-display.js';
 import { initializeAnalyticsControls } from './intelligence/analytics-controls.js';
 import { initializeAssistantConversation } from './intelligence/assistant-conversation.js';
+import { initializeTelegramLinkCopy } from './user-management/telegram-linking.js';
 
 initializeHealthReadingTimestampForms();
 initializeAnalyticsControls();
 initializeAssistantConversation();
+initializeTelegramLinkCopy();
 document.querySelectorAll('[data-health-utc-timestamp][data-utc-value]').forEach((element) => {
     const formatted = formatUtcDatabaseDateTime(element.dataset.utcValue);
     if (formatted) element.textContent = formatted;

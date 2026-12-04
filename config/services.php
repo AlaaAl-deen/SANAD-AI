@@ -43,4 +43,12 @@ return [
         'assistant_timezone' => 'Asia/Aden',
     ],
 
+    'telegram' => [
+        'bot_token' => env('TELEGRAM_BOT_TOKEN'),
+        'webhook_secret' => env('TELEGRAM_WEBHOOK_SECRET'),
+        'bot_username' => env('TELEGRAM_BOT_USERNAME'),
+        'connect_timeout' => (float) env('TELEGRAM_CONNECT_TIMEOUT', 2),
+        'request_timeout' => (float) env('TELEGRAM_REQUEST_TIMEOUT', 8),
+    ],
+
 ];
